@@ -7,7 +7,7 @@
 
 <div align="center">
 
-<img src="docs/logo.png" width="96" alt="Umimuko Music logo"/>
+<img src="docs/logo.png" width="136" alt="Umimuko Music logo"/>
 
 # Umimuko Music
 
