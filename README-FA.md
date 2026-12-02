@@ -122,7 +122,7 @@
 
 سپاس بیکران از **[Genie](https://github.com/actually-genius)** و **[Ari](https://github.com/itsarian)**
 
-[![Telegram](https://img.shields.io/badge/Telegram-@theCodePhraser-2CA5E0?style=flat-square&logo=telegram)](https://t.me/theCodePhraser)
-[![GitHub](https://img.shields.io/badge/GitHub-real--Phraser-181717?style=flat-square&logo=github)](https://github.com/real-Phraser)
+[![Telegram](https://img.shields.io/badge/Telegram-@theCodePhraser-2CA5E0?logo=telegram)](https://t.me/theCodePhraser)
+[![GitHub](https://img.shields.io/badge/GitHub-real--Phraser-181717?logo=github)](https://github.com/real-Phraser)
 
 </div>
