@@ -13,14 +13,14 @@
 
 **A clean, offline-first music player for Windows, macOS, and Linux — no streaming, no accounts, just your music.**
 ---------
-[![Release](https://img.shields.io/github/v/release/real-Phraser/umimuko-music?style=flat-square&color=00A8BF)](https://github.com/real-Phraser/umimuko-music/releases)
-[![Windows](https://img.shields.io/badge/Windows-x64%20%7C%20ARM64-0078d4?style=flat-square&logo=win&logoColor=white)](https://github.com/real-Phraser/umimuko-music/releases)
-[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-3C1163?style=flat-square&logo=apple)](https://github.com/real-Phraser/umimuko-music/releases)
-[![Linux](https://img.shields.io/badge/Linux-x86__64%20%7C%20aarch64-FCC624?style=flat-square&logo=linux&logoColor=white)](https://github.com/real-Phraser/umimuko-music/releases)
+[![Release](https://img.shields.io/github/v/release/real-Phraser/umimuko-music?color=00A8BF)](https://github.com/real-Phraser/umimuko-music/releases)
+[![Windows](https://img.shields.io/badge/Windows-x64%20%7C%20ARM64-0078d4?logo=win&logoColor=white)](https://github.com/real-Phraser/umimuko-music/releases)
+[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-3C1163?logo=apple)](https://github.com/real-Phraser/umimuko-music/releases)
+[![Linux](https://img.shields.io/badge/Linux-x86__64%20%7C%20aarch64-FCC624?logo=linux&logoColor=white)](https://github.com/real-Phraser/umimuko-music/releases)
 ---------
-[![CI](https://img.shields.io/github/actions/workflow/status/real-Phraser/umimuko-music/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/real-Phraser/umimuko-music/actions/workflows/ci.yml)
-[![Kotlin](https://img.shields.io/badge/Kotlin-2.2-7f52ff?style=flat-square&logo=kotlin)](https://kotlinlang.org)
-[![License](https://img.shields.io/github/license/real-Phraser/umimuko-music?style=flat-square)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/real-Phraser/umimuko-music/ci.yml?branch=main&label=CI)](https://github.com/real-Phraser/umimuko-music/actions/workflows/ci.yml)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.2-7f52ff?logo=kotlin)](https://kotlinlang.org)
+[![License](https://img.shields.io/github/license/real-Phraser/umimuko-music?)](LICENSE)
 
 </div>
 
