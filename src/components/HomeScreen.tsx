@@ -1,35 +1,240 @@
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useLibraryStore } from "../store/useLibraryStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useSettingsStore } from "../store/useSettingsStore";
 import type { Track } from "../types/ipc";
+import { introState } from "../utils/introState";
+import { ArtistNames, LibraryIndex } from "../utils/libraryIndex";
 import { Artwork } from "./Artwork";
+import { AutoHideListScrollbar } from "./AutoHideListScrollbar";
 import { Icon } from "./Icon";
+
+/** Cubic-bezier solver for exact Compose easing curves in rAF animations. */
+function evalCubicBezier(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  t: number
+): number {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  // Newton-Raphson to solve B_x(u) = t
+  let u = t;
+  for (let i = 0; i < 6; i++) {
+    const inv = 1 - u;
+    const x = 3 * inv * inv * u * x1 + 3 * inv * u * u * x2 + u * u * u;
+    const dx =
+      3 * inv * inv * x1 +
+      6 * inv * u * (x2 - x1) +
+      3 * u * u * (1 - x2);
+    if (Math.abs(dx) < 1e-6) break;
+    u = Math.max(0, Math.min(1, u - (x - t) / dx));
+  }
+  const inv = 1 - u;
+  return 3 * inv * inv * u * y1 + 3 * inv * u * u * y2 + u * u * u;
+}
+
+const emphasizedDecelerate = (t: number) =>
+  evalCubicBezier(0.05, 0.7, 0.1, 1.0, t);
+const fastOutSlowIn = (t: number) => evalCubicBezier(0.4, 0.0, 0.2, 1.0, t);
+
+function useIntroReady(): boolean {
+  return useSyncExternalStore(
+    introState.subscribe,
+    () => !introState.active && !introState.heroPending
+  );
+}
+
+function useEntranceProps(
+  key: string,
+  delayMs: number,
+  animate: boolean
+): { className: string; style?: React.CSSProperties; onAnimationEnd?: () => void } {
+  const ready = useIntroReady();
+  const alreadyPlayed = useMemo(() => {
+    if (!animate) {
+      introState.markEntrancePlayed(key);
+      return true;
+    }
+    return introState.hasPlayedEntrance(key);
+  }, [key, animate]);
+
+  if (alreadyPlayed) {
+    return { className: "" };
+  }
+  if (!ready) {
+    return {
+      className: "",
+      style: { opacity: 0, transform: "translateY(18px)" },
+    };
+  }
+  const clampedDelay = Math.min(700, Math.max(0, delayMs));
+  return {
+    className: "umimuko-entrance",
+    style: { animationDelay: `${clampedDelay}ms` },
+    onAnimationEnd: () => introState.markEntrancePlayed(key),
+  };
+}
+
+/** Placeholder shelves shown while folders are still being restored (HomeScreen.kt HomeSkeleton). */
+function HomeSkeleton() {
+  return (
+    <div
+      className="umimuko-skeleton-pulse flex flex-col gap-7 shrink-0"
+      aria-hidden="true"
+    >
+      {[0, 1].map((shelf) => (
+        <div key={shelf} className="flex flex-col gap-3">
+          <div
+            className="w-[160px] h-[22px] rounded-[8px]"
+            style={{ backgroundColor: "var(--surface-1)" }}
+          />
+          <div
+            className="w-[240px] h-[14px] rounded-[8px]"
+            style={{ backgroundColor: "var(--surface-1)" }}
+          />
+          <div className="flex items-stretch gap-3 overflow-hidden">
+            {[0, 1, 2, 3, 4].map((card) => (
+              <div
+                key={card}
+                className="w-[176px] h-[210px] rounded-[20px] shrink-0"
+                style={{ backgroundColor: "var(--surface-1)" }}
+              />
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Large "now playing" moment: fades in, holds, then folds up toward the compact card and fades out. */
+function HomeHero({
+  song,
+  playing,
+  shown,
+  go,
+  onSkip,
+}: {
+  song: Track;
+  playing: boolean;
+  shown: number;
+  go: number;
+  onSkip: () => void;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [size, setSize] = useState({ height: 600 });
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const update = () => setSize({ height: el.clientHeight || 600 });
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const shift = 70 - size.height / 2;
+  const artSize = Math.max(120, Math.min(size.height * 0.5, 260));
+  const scale = (0.94 + 0.06 * shown) * (1 - 0.6 * go);
+  const opacity = shown * (1 - go);
+  const translateY = shift * go;
+
+  return (
+    <div
+      ref={containerRef}
+      onClick={onSkip}
+      className="absolute inset-0 z-20 flex items-center justify-center cursor-pointer select-none"
+    >
+      <div
+        className="w-full max-w-[520px] px-6 flex flex-col items-center gap-[10px]"
+        style={{
+          opacity,
+          transform: `translateY(${translateY}px) scale(${scale})`,
+          willChange: "transform, opacity",
+        }}
+      >
+        <div
+          className="text-[12px] leading-[16px] font-medium uppercase tracking-[0.5px]"
+          style={{ color: "var(--accent)" }}
+        >
+          {playing ? "PLAYING NOW" : "CONTINUE LISTENING"}
+        </div>
+        <Artwork
+          artworkPath={song.artworkPath}
+          accentColor={song.accentColor}
+          alt={song.title}
+          size="lg"
+          rounded="rounded-[24px]"
+          className="shrink-0"
+          style={{ width: artSize, height: artSize }}
+        />
+        <div className="h-[6px]" />
+        <div className="w-full text-[28px] leading-[36px] font-bold text-center truncate">
+          {song.title}
+        </div>
+        <div
+          className="w-full text-[16px] leading-[24px] text-center truncate"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          {ArtistNames.format(song.artist, "Unknown artist")}
+        </div>
+        {song.album && (
+          <div
+            className="w-full text-[14px] leading-[20px] text-center truncate opacity-70"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            {song.album}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 interface ShelfCollection {
   id: string;
+  rawId: string;
   type: "album" | "playlist";
   title: string;
   subtitle: string;
   artworkPath: string | null;
   accentColor: string | null;
   trackIds: string[];
-  pinned: boolean;
-  pinTrackId: string | null;
+  pinIndex: number;
+  pinCount: number;
 }
 
 function ShelfCard({
   item,
   onOpen,
+  entranceKey,
+  entranceDelayMs,
+  animateEntrance,
 }: {
   item: ShelfCollection;
   onOpen: () => void;
+  entranceKey: string;
+  entranceDelayMs: number;
+  animateEntrance: boolean;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const playTrack = usePlayerStore((s) => s.playTrack);
   const enqueueTracks = usePlayerStore((s) => s.enqueueTracks);
-  const togglePin = useLibraryStore((s) => s.togglePin);
+  const toggleHomePin = useLibraryStore((s) => s.toggleHomePin);
+  const moveHomePin = useLibraryStore((s) => s.moveHomePin);
+  const entrance = useEntranceProps(entranceKey, entranceDelayMs, animateEntrance);
+  const isPinned = item.pinIndex >= 0;
 
   return (
     <div
@@ -38,8 +243,9 @@ function ShelfCard({
         e.preventDefault();
         setMenuOpen(true);
       }}
-      className="group relative w-[176px] shrink-0 rounded-[20px] p-3 flex flex-col items-center gap-[7px] cursor-pointer transition-colors hover:brightness-105"
-      style={{ backgroundColor: "var(--surface-1)" }}
+      onAnimationEnd={entrance.onAnimationEnd}
+      className={`group relative w-[176px] shrink-0 rounded-[20px] p-3 flex flex-col items-center gap-[7px] cursor-pointer transition-colors hover:brightness-105 ${entrance.className}`}
+      style={{ backgroundColor: "var(--surface-1)", ...entrance.style }}
     >
       <div className="relative w-full h-[124px] flex items-center justify-center">
         <Artwork
@@ -137,18 +343,42 @@ function ShelfCard({
               >
                 Add to queue
               </button>
-              {item.pinTrackId && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    void togglePin(item.pinTrackId!);
-                    setMenuOpen(false);
-                  }}
-                  className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium flex items-center gap-3 hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                >
-                  <Icon name={item.pinned ? "unpin" : "pin"} size={18} />
-                  <span>{item.pinned ? "Unpin from Home" : "Pin to Home"}</span>
-                </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void toggleHomePin(item.type, item.rawId);
+                  setMenuOpen(false);
+                }}
+                className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium flex items-center gap-3 hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
+              >
+                <Icon name={isPinned ? "unpin" : "pin"} size={18} />
+                <span>{isPinned ? "Unpin from Home" : "Pin to Home"}</span>
+              </button>
+              {isPinned && (
+                <>
+                  <button
+                    type="button"
+                    disabled={item.pinIndex <= 0}
+                    onClick={() => {
+                      void moveHomePin(item.type, item.rawId, -1);
+                      setMenuOpen(false);
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium hover:bg-[var(--surface-variant)] disabled:opacity-38 cursor-pointer transition-colors"
+                  >
+                    Move pin left
+                  </button>
+                  <button
+                    type="button"
+                    disabled={item.pinIndex >= item.pinCount - 1}
+                    onClick={() => {
+                      void moveHomePin(item.type, item.rawId, 1);
+                      setMenuOpen(false);
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium hover:bg-[var(--surface-variant)] disabled:opacity-38 cursor-pointer transition-colors"
+                  >
+                    Move pin right
+                  </button>
+                </>
               )}
             </div>
           </>
@@ -164,7 +394,7 @@ function ShelfCard({
       >
         {item.subtitle}
       </div>
-      {item.pinned && (
+      {isPinned && (
         <div
           className="text-[11px] leading-[16px] font-medium uppercase tracking-[0.5px] text-center"
           style={{ color: "var(--accent)" }}
@@ -181,15 +411,26 @@ function HomeShelf({
   subtitle,
   items,
   onOpenCollection,
+  shelfIndex,
+  entranceOver,
+  onDismissEntrance,
 }: {
   title: string;
   subtitle: string;
   items: ShelfCollection[];
   onOpenCollection: (item: ShelfCollection) => void;
+  shelfIndex: number;
+  entranceOver: boolean;
+  onDismissEntrance: () => void;
 }) {
   const rowRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
+  const headerEntrance = useEntranceProps(
+    `shelf:${title}`,
+    shelfIndex * 90,
+    !entranceOver
+  );
 
   const updateScrollState = useCallback(() => {
     const el = rowRef.current;
@@ -208,6 +449,7 @@ function HomeShelf({
   }, [items.length, updateScrollState]);
 
   const scrollRow = (dir: -1 | 1) => {
+    onDismissEntrance();
     const el = rowRef.current;
     if (!el) return;
     el.scrollBy({
@@ -220,7 +462,11 @@ function HomeShelf({
 
   return (
     <section className="flex flex-col gap-3">
-      <div className="flex items-center gap-[6px]">
+      <div
+        onAnimationEnd={headerEntrance.onAnimationEnd}
+        className={`flex items-center gap-[6px] ${headerEntrance.className}`}
+        style={headerEntrance.style}
+      >
         <div className="flex-1 min-w-0 flex flex-col gap-[3px]">
           <h2 className="text-[22px] leading-[28px] font-semibold">{title}</h2>
           <p
@@ -265,14 +511,20 @@ function HomeShelf({
 
       <div
         ref={rowRef}
-        onScroll={updateScrollState}
+        onScroll={() => {
+          onDismissEntrance();
+          updateScrollState();
+        }}
         className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1"
       >
-        {items.map((item) => (
+        {items.map((item, index) => (
           <ShelfCard
             key={item.id}
             item={item}
             onOpen={() => onOpenCollection(item)}
+            entranceKey={`card:${title}:${item.id}`}
+            entranceDelayMs={shelfIndex * 90 + 120 + index * 45}
+            animateEntrance={index < 10 && !entranceOver}
           />
         ))}
       </div>
@@ -288,87 +540,163 @@ interface HomeScreenProps {
 export function HomeScreen({ canGoBack = false, onBack }: HomeScreenProps) {
   const tracks = useLibraryStore((s) => s.tracks);
   const playlists = useLibraryStore((s) => s.playlists);
-  const pinnedTrackIds = useLibraryStore((s) => s.pinnedTrackIds);
+  const homePins = useLibraryStore((s) => s.homePins);
   const scanProgress = useLibraryStore((s) => s.scanProgress);
+  const loading = useLibraryStore((s) => s.loading);
 
   const setActiveNav = useLibraryStore((s) => s.setActiveNav);
   const setLibraryTab = useLibraryStore((s) => s.setLibraryTab);
   const setSelectedPlaylistId = useLibraryStore((s) => s.setSelectedPlaylistId);
-  const setSearchQuery = useLibraryStore((s) => s.setSearchQuery);
+  const setSelectedAlbumId = useLibraryStore((s) => s.setSelectedAlbumId);
   const scanFolders = useLibraryStore((s) => s.scanFolders);
   const addFolder = useSettingsStore((s) => s.addFolder);
 
   const currentTrack = usePlayerStore((s) => s.playback.currentTrack);
   const status = usePlayerStore((s) => s.playback.status);
+  const savedSession = usePlayerStore((s) => s.savedSession);
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
   const playTrack = usePlayerStore((s) => s.playTrack);
+  const resumeSavedSession = usePlayerStore((s) => s.resumeSavedSession);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [localQuery, setLocalQuery] = useState("");
+  const [entranceOver, setEntranceOver] = useState(false);
+  const homeScrollRef = useRef<HTMLDivElement | null>(null);
 
   const isPlaying = status === "playing";
+  const introReady = useIntroReady();
+  const heroPending = useSyncExternalStore(
+    introState.subscribe,
+    () => introState.heroPending
+  );
+  const introActive = useSyncExternalStore(
+    introState.subscribe,
+    () => introState.active
+  );
 
   const continuationTrack = useMemo(() => {
     if (currentTrack) return currentTrack;
+    if (savedSession && savedSession.queueTrackIds.length > 0) {
+      const idx = Math.max(
+        0,
+        Math.min(savedSession.currentIndex, savedSession.queueTrackIds.length - 1)
+      );
+      const sessionTrackId = savedSession.queueTrackIds[idx];
+      const found = tracks.find((t) => t.id === sessionTrackId);
+      if (found) return found;
+    }
     const recent = [...tracks]
       .filter((t) => t.lastPlayedAt !== null)
       .sort((a, b) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0));
     return recent[0] ?? tracks[0] ?? null;
-  }, [currentTrack, tracks]);
+  }, [currentTrack, savedSession, tracks]);
+
+  const latestContinuationRef = useRef<Track | null>(continuationTrack);
+  latestContinuationRef.current = continuationTrack;
+  const latestLoadingRef = useRef(loading || scanProgress.scanning);
+  latestLoadingRef.current = loading || scanProgress.scanning;
+
+  const [heroSong, setHeroSong] = useState<Track | null>(null);
+  const [heroShown, setHeroShown] = useState(0);
+  const [heroGo, setHeroGo] = useState(0);
+  const heroSkipRef = useRef(false);
+
+  // Dismiss entrance animations 1600ms after content + intro are ready
+  const hasContent = tracks.length > 0;
+  useEffect(() => {
+    if (!hasContent || !introReady) return;
+    const timer = window.setTimeout(() => setEntranceOver(true), 1600);
+    return () => window.clearTimeout(timer);
+  }, [hasContent, introReady]);
+
+  // Once per launch, after StartupIntro: show HomeHero, hold 2400ms (or skip on click), then fold up
+  useEffect(() => {
+    if (!introState.heroPending) return;
+    if (introActive) return;
+
+    let cancelled = false;
+    let rafId = 0;
+
+    const animateValue = (
+      durationMs: number,
+      easing: (t: number) => number,
+      setter: (v: number) => void
+    ) =>
+      new Promise<void>((resolve) => {
+        const start = performance.now();
+        const tick = (now: number) => {
+          if (cancelled) {
+            resolve();
+            return;
+          }
+          const t = Math.min(1, (now - start) / durationMs);
+          setter(easing(t));
+          if (t < 1) {
+            rafId = requestAnimationFrame(tick);
+          } else {
+            resolve();
+          }
+        };
+        rafId = requestAnimationFrame(tick);
+      });
+
+    const run = async () => {
+      try {
+        // Wait up to 4000ms for continuation track or library load completion
+        const deadline = performance.now() + 4000;
+        while (
+          !cancelled &&
+          !latestContinuationRef.current &&
+          latestLoadingRef.current &&
+          performance.now() < deadline
+        ) {
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        if (cancelled) return;
+        const song = latestContinuationRef.current;
+        if (song) {
+          setHeroSong(song);
+          await animateValue(450, emphasizedDecelerate, setHeroShown);
+          // Hold up to 2400ms or until skipped
+          const holdDeadline = performance.now() + 2400;
+          while (!cancelled && !heroSkipRef.current && performance.now() < holdDeadline) {
+            await new Promise((r) => setTimeout(r, 30));
+          }
+          if (cancelled) return;
+          const revealTimer = window.setTimeout(() => {
+            if (!cancelled) introState.setHeroPending(false);
+          }, 200);
+          await animateValue(480, fastOutSlowIn, setHeroGo);
+          window.clearTimeout(revealTimer);
+          if (!cancelled) {
+            setHeroSong(null);
+          }
+        }
+      } finally {
+        if (!cancelled) {
+          introState.setHeroPending(false);
+        }
+      }
+    };
+
+    void run();
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, [introActive]);
+
+  const continueEntrance = useEntranceProps("continue", 0, !entranceOver);
 
   // Group tracks into albums and playlists for shelves (HomeScreen.kt lines 46-59)
   const sections = useMemo(() => {
-    const pinnedSet = new Set(pinnedTrackIds);
-    const map = new Map<
-      string,
-      {
-        id: string;
-        title: string;
-        subtitle: string;
-        artworkPath: string | null;
-        accentColor: string | null;
-        tracks: Track[];
-        pinned: boolean;
-        lastPlayedAt: number;
-        latestAddedAt: number;
-      }
-    >();
-
-    for (const t of tracks) {
-      const albumTitle = t.album || "Unknown Album";
-      const artistName = t.albumArtist || t.artist || "Unknown Artist";
-      const key = `${albumTitle}__${artistName}`;
-      const existing = map.get(key);
-      const isPin = pinnedSet.has(t.id);
-      if (existing) {
-        existing.tracks.push(t);
-        if (isPin) existing.pinned = true;
-        if (!existing.artworkPath && t.artworkPath) {
-          existing.artworkPath = t.artworkPath;
-        }
-        if (!existing.accentColor && t.accentColor) {
-          existing.accentColor = t.accentColor;
-        }
-        if ((t.lastPlayedAt ?? 0) > existing.lastPlayedAt) {
-          existing.lastPlayedAt = t.lastPlayedAt ?? 0;
-        }
-        if (t.addedAt > existing.latestAddedAt) {
-          existing.latestAddedAt = t.addedAt;
-        }
-      } else {
-        map.set(key, {
-          id: key,
-          title: albumTitle,
-          subtitle: artistName,
-          artworkPath: t.artworkPath,
-          accentColor: t.accentColor,
-          tracks: [t],
-          pinned: isPin,
-          lastPlayedAt: t.lastPlayedAt ?? 0,
-          latestAddedAt: t.addedAt,
-        });
-      }
-    }
+    const allAlbumsRaw = LibraryIndex.albums(tracks);
+    const pinIndexMap = new Map<string, number>();
+    homePins.forEach((p, idx) => {
+      pinIndexMap.set(`${p.type}:${p.id}`, idx);
+    });
+    const pinCount = homePins.length;
 
     const q = localQuery.trim().toLowerCase();
     const matchesQuery = (
@@ -388,7 +716,7 @@ export function HomeScreen({ canGoBack = false, onBack }: HomeScreenProps) {
       );
     };
 
-    const allAlbums = [...map.values()].filter((g) =>
+    const allAlbums = allAlbumsRaw.filter((g) =>
       matchesQuery(g.title, g.subtitle, g.tracks)
     );
 
@@ -396,48 +724,60 @@ export function HomeScreen({ canGoBack = false, onBack }: HomeScreenProps) {
       g: (typeof allAlbums)[number]
     ): ShelfCollection => ({
       id: `album:${g.id}`,
+      rawId: g.id,
       type: "album",
       title: g.title,
       subtitle: g.subtitle,
       artworkPath: g.artworkPath,
       accentColor: g.accentColor,
       trackIds: g.tracks.map((t) => t.id),
-      pinned: g.pinned,
-      pinTrackId: g.tracks[0]?.id ?? null,
+      pinIndex: pinIndexMap.get(`album:${g.id}`) ?? -1,
+      pinCount,
     });
 
+    const albumById = new Map(allAlbums.map((g) => [g.id, g]));
+    const playlistById = new Map(playlists.map((p) => [p.id, p]));
     const trackById = new Map(tracks.map((t) => [t.id, t]));
-    const pinnedPlaylists: ShelfCollection[] = playlists
-      .filter((pl) => pl.pinned)
-      .map((pl) => {
-        const plTracks = pl.trackIds
-          .map((id) => trackById.get(id))
-          .filter((t): t is Track => Boolean(t));
-        return {
-          id: `playlist:${pl.id}`,
-          type: "playlist" as const,
-          title: pl.name,
-          subtitle: `${plTracks.length} ${plTracks.length === 1 ? "track" : "tracks"}`,
-          artworkPath: plTracks.find((t) => t.artworkPath)?.artworkPath ?? null,
-          accentColor: plTracks.find((t) => t.accentColor)?.accentColor ?? null,
-          trackIds: pl.trackIds,
-          pinned: true,
-          pinTrackId: null,
-        };
-      })
-      .filter((item) => {
-        const plTracks = item.trackIds
-          .map((id) => trackById.get(id))
-          .filter((t): t is Track => Boolean(t));
-        return matchesQuery(item.title, item.subtitle, plTracks);
-      });
+
+    const toPlaylistShelfItem = (
+      pl: (typeof playlists)[number]
+    ): ShelfCollection | null => {
+      const plTracks = pl.trackIds
+        .map((id) => trackById.get(id))
+        .filter((t): t is Track => Boolean(t));
+      const subtitle = `${plTracks.length} ${plTracks.length === 1 ? "track" : "tracks"}`;
+      if (!matchesQuery(pl.name, subtitle, plTracks)) return null;
+      return {
+        id: `playlist:${pl.id}`,
+        rawId: pl.id,
+        type: "playlist",
+        title: pl.name,
+        subtitle,
+        artworkPath: plTracks.find((t) => t.artworkPath)?.artworkPath ?? null,
+        accentColor: plTracks.find((t) => t.accentColor)?.accentColor ?? null,
+        trackIds: pl.trackIds,
+        pinIndex: pinIndexMap.get(`playlist:${pl.id}`) ?? -1,
+        pinCount,
+      };
+    };
+
+    const pinned: ShelfCollection[] = [];
+    for (const pin of homePins) {
+      if (pin.type === "album") {
+        const album = albumById.get(pin.id);
+        if (album) pinned.push(toAlbumShelfItem(album));
+      } else if (pin.type === "playlist") {
+        const pl = playlistById.get(pin.id);
+        if (pl) {
+          const item = toPlaylistShelfItem(pl);
+          if (item) pinned.push(item);
+        }
+      }
+    }
 
     return {
-      totalAlbums: map.size,
-      pinned: [
-        ...allAlbums.filter((g) => g.pinned).map(toAlbumShelfItem),
-        ...pinnedPlaylists,
-      ],
+      totalAlbums: allAlbumsRaw.length,
+      pinned,
       recent: allAlbums
         .filter((g) => g.lastPlayedAt > 0)
         .sort((a, b) => b.lastPlayedAt - a.lastPlayedAt)
@@ -452,7 +792,7 @@ export function HomeScreen({ canGoBack = false, onBack }: HomeScreenProps) {
         .slice(0, 40)
         .map(toAlbumShelfItem),
     };
-  }, [tracks, playlists, pinnedTrackIds, localQuery]);
+  }, [tracks, playlists, homePins, localQuery]);
 
   const handleAddFolder = async () => {
     try {
@@ -471,14 +811,15 @@ export function HomeScreen({ canGoBack = false, onBack }: HomeScreenProps) {
 
   const handleOpenCollection = (item: ShelfCollection) => {
     if (item.type === "playlist") {
-      const plId = item.id.replace(/^playlist:/, "");
-      setSelectedPlaylistId(plId);
+      setSelectedAlbumId(null);
+      setSelectedPlaylistId(item.rawId);
       setLibraryTab("playlists");
       setActiveNav("library");
       return;
     }
-    setSearchQuery(item.title);
-    setLibraryTab("songs");
+    setSelectedPlaylistId(null);
+    setSelectedAlbumId(item.rawId);
+    setLibraryTab("albums");
     setActiveNav("library");
   };
 
@@ -576,17 +917,28 @@ export function HomeScreen({ canGoBack = false, onBack }: HomeScreenProps) {
         </div>
       )}
 
-      {/* Scrollable Home Content (HomeScreen.kt lines 113-170) */}
-      <div className="flex-1 min-h-0 overflow-y-auto pr-3 pb-6 flex flex-col gap-6">
-        {/* PLAYING NOW / CONTINUE LISTENING hero card (HomeScreen.kt lines 116-137) */}
-        {!localQuery.trim() && continuationTrack && (
-          <section
-            className="w-full rounded-[24px] p-5 flex items-center gap-[18px] adaptive-transition shrink-0"
-            style={{
-              background:
-                "linear-gradient(90deg, color-mix(in srgb, var(--accent) 11%, var(--surface-1)) 0%, var(--surface-1) 100%)",
-            }}
-          >
+      {/* Scrollable Home Content + HomeHero launch overlay (HomeScreen.kt lines 111-175) */}
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <div
+          ref={homeScrollRef}
+          onScroll={() => setEntranceOver(true)}
+          className="flex-1 min-h-0 overflow-y-auto no-scrollbar pr-3 pb-6 flex flex-col gap-6 transition-opacity duration-200"
+          style={{
+            opacity: heroPending ? 0 : 1,
+            pointerEvents: heroPending ? "none" : "auto",
+          }}
+        >
+          {/* PLAYING NOW / CONTINUE LISTENING hero card (HomeScreen.kt lines 116-137) */}
+          {!localQuery.trim() && continuationTrack && (
+            <section
+              onAnimationEnd={continueEntrance.onAnimationEnd}
+              className={`w-full rounded-[24px] p-5 flex items-center gap-[18px] adaptive-transition shrink-0 ${continueEntrance.className}`}
+              style={{
+                background:
+                  "linear-gradient(90deg, color-mix(in srgb, var(--accent) 11%, var(--surface-1)) 0%, var(--surface-1) 100%)",
+                ...continueEntrance.style,
+              }}
+            >
             <Artwork
               artworkPath={continuationTrack.artworkPath}
               accentColor={continuationTrack.accentColor}
@@ -610,7 +962,7 @@ export function HomeScreen({ canGoBack = false, onBack }: HomeScreenProps) {
                 className="text-[14px] leading-[20px] truncate"
                 style={{ color: "var(--text-secondary)" }}
               >
-                {continuationTrack.artist}
+                {ArtistNames.format(continuationTrack.artist, "Unknown artist")}
               </div>
               {continuationTrack.album && (
                 <div
@@ -627,6 +979,11 @@ export function HomeScreen({ canGoBack = false, onBack }: HomeScreenProps) {
               onClick={() => {
                 if (currentTrack) {
                   void togglePlayPause();
+                } else if (
+                  savedSession &&
+                  savedSession.queueTrackIds.includes(continuationTrack.id)
+                ) {
+                  void resumeSavedSession();
                 } else {
                   void playTrack(continuationTrack.id);
                 }
@@ -643,24 +1000,28 @@ export function HomeScreen({ canGoBack = false, onBack }: HomeScreenProps) {
           </section>
         )}
 
-        {/* Empty Library Card (HomeScreen.kt lines 140-149) */}
-        {tracks.length === 0 && (
-          <section
-            className="w-full rounded-[24px] p-8 flex flex-col gap-[10px]"
-            style={{ backgroundColor: "var(--surface-1)" }}
-          >
-            <Icon name="music" size={36} style={{ color: "var(--accent)" }} />
-            <h2 className="text-[24px] leading-[32px] font-normal">
-              Make yourself at home
-            </h2>
-            <p
-              className="text-[14px] leading-[20px]"
-              style={{ color: "var(--text-secondary)" }}
+        {/* Skeleton or Empty Library Card (HomeScreen.kt lines 139-149) */}
+        {(loading || scanProgress.scanning) && tracks.length === 0 ? (
+          <HomeSkeleton />
+        ) : (
+          tracks.length === 0 && (
+            <section
+              className="w-full rounded-[24px] p-8 flex flex-col gap-[10px]"
+              style={{ backgroundColor: "var(--surface-1)" }}
             >
-              Add a music folder above. Your albums, recent listening and pinned
-              collections will appear here.
-            </p>
-          </section>
+              <Icon name="music" size={36} style={{ color: "var(--accent)" }} />
+              <h2 className="text-[24px] leading-[32px] font-normal">
+                Make yourself at home
+              </h2>
+              <p
+                className="text-[14px] leading-[20px]"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                Add a music folder above. Your albums, recent listening and pinned
+                collections will appear here.
+              </p>
+            </section>
+          )
         )}
 
         {/* Shelves */}
@@ -669,6 +1030,9 @@ export function HomeScreen({ canGoBack = false, onBack }: HomeScreenProps) {
           subtitle="Your favorites, within reach"
           items={sections.pinned}
           onOpenCollection={handleOpenCollection}
+          shelfIndex={1}
+          entranceOver={entranceOver}
+          onDismissEntrance={() => setEntranceOver(true)}
         />
 
         <HomeShelf
@@ -676,6 +1040,9 @@ export function HomeScreen({ canGoBack = false, onBack }: HomeScreenProps) {
           subtitle="Pick up an album again"
           items={sections.recent}
           onOpenCollection={handleOpenCollection}
+          shelfIndex={2}
+          entranceOver={entranceOver}
+          onDismissEntrance={() => setEntranceOver(true)}
         />
 
         <HomeShelf
@@ -683,6 +1050,9 @@ export function HomeScreen({ canGoBack = false, onBack }: HomeScreenProps) {
           subtitle="The latest albums in your library"
           items={sections.added}
           onOpenCollection={handleOpenCollection}
+          shelfIndex={3}
+          entranceOver={entranceOver}
+          onDismissEntrance={() => setEntranceOver(true)}
         />
 
         {/* Pin hint (HomeScreen.kt lines 159-165) */}
@@ -709,6 +1079,21 @@ export function HomeScreen({ canGoBack = false, onBack }: HomeScreenProps) {
               No collections match your search.
             </p>
           )}
+        </div>
+
+        <AutoHideListScrollbar scrollRef={homeScrollRef} />
+
+        {heroSong && (
+          <HomeHero
+            song={heroSong}
+            playing={Boolean(currentTrack && isPlaying)}
+            shown={heroShown}
+            go={heroGo}
+            onSkip={() => {
+              heroSkipRef.current = true;
+            }}
+          />
+        )}
       </div>
     </div>
   );

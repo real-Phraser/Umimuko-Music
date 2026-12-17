@@ -12,6 +12,7 @@ export interface Track {
   genre: string;
   year: number | null;
   trackNum: number | null;
+  discNum: number | null;
   durationMs: number;
   artworkPath: string | null;
   accentColor: string | null;
@@ -38,6 +39,8 @@ export interface PlaybackState {
 
 export interface QueueSnapshot {
   items: Track[];
+  keys?: number[];
+  shuffleOrder?: number[];
   currentIndex: number;
   shuffle: boolean;
   repeat: RepeatMode;
@@ -66,6 +69,7 @@ export interface CrossfadeConfig {
   enabled: boolean;
   durationMs: number;
   gapless: boolean;
+  curve?: "equalPower" | "linear";
 }
 
 export interface Playlist {
@@ -75,6 +79,11 @@ export interface Playlist {
   createdAt: number;
   updatedAt: number;
   pinned?: boolean;
+}
+
+export interface HomePin {
+  type: "album" | "playlist";
+  id: string;
 }
 
 export interface ListeningStats {
@@ -118,6 +127,7 @@ export interface LyricLine {
   words?: LyricWord[];
   romanized?: string;
   isInstrumental?: boolean;
+  oppositeAligned?: boolean;
 }
 
 export interface SpicyLyrics {
@@ -125,11 +135,13 @@ export interface SpicyLyrics {
   type: "syllable" | "line" | "plain" | "none";
   source: string;
   lines: LyricLine[];
+  songWriters?: string[];
+  uploaderName?: string;
 }
 
 export interface DuplicateGroup {
   id: string;
-  reason: "exact_hash" | "metadata_duration";
+  reason: "exact_hash" | "metadata_duration" | "size_duration";
   tracks: Track[];
 }
 
@@ -170,6 +182,7 @@ export interface KeybindingsConfig {
 
 export interface AppSettings {
   theme: ThemeMode;
+  themePreset?: string;
   adaptiveAccent: boolean;
   folders: string[];
   spicyLyricsApiKey: string;
@@ -179,6 +192,9 @@ export interface AppSettings {
   minimizeToTray: boolean;
   showMiniPlayerOnClose: boolean;
   closeToTray?: boolean;
+  startupIntro?: boolean;
+  playbackRate?: number;
+  shortcutBindings?: ShortcutBindings;
 }
 
 export interface LibraryScanProgress {
@@ -197,6 +213,37 @@ export interface TagUpdateInput {
   genre: string;
   year: number | null;
   trackNum: number | null;
+  discNum: number | null;
+  lyrics?: string;
+  coverArtBase64?: string | null;
+}
+
+export interface TrackTags {
+  trackId: string;
+  title: string;
+  artist: string;
+  album: string;
+  albumArtist: string;
+  genre: string;
+  year: number | null;
+  trackNum: number | null;
+  discNum: number | null;
+  lyrics: string;
+  artworkPath: string | null;
+}
+
+export interface FetchedCoverArt {
+  artworkPath: string;
+  accentColor: string;
+  imageBase64: string;
+  source: string;
+}
+
+export interface PlaybackSession {
+  queueTrackIds: string[];
+  currentIndex: number;
+  positionMs: number;
+  updatedAt: number;
 }
 
 export interface PlaybackTickPayload {

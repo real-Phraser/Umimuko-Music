@@ -36,7 +36,7 @@ export function DialogShell({
       }}
     >
       <div
-        className={`w-full ${maxWidth} max-h-[90vh] flex flex-col rounded-[20px] overflow-hidden adaptive-transition`}
+        className={`w-full ${maxWidth} max-h-[90vh] flex flex-col rounded-[20px] overflow-hidden adaptive-transition dialog-motion-enter`}
         style={{
           backgroundColor: "var(--surface-1)",
           color: "var(--text-primary)",

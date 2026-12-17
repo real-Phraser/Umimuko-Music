@@ -1,14 +1,18 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   AppSettings,
   CrossfadeConfig,
   DuplicateGroup,
   EqualizerConfig,
   EqualizerPreset,
+  FetchedCoverArt,
+  HomePin,
   LibraryScanProgress,
   ListeningStats,
+  PlaybackSession,
   PlaybackState,
   PlaybackTickPayload,
   Playlist,
@@ -17,6 +21,7 @@ import type {
   SpicyLyrics,
   TagUpdateInput,
   Track,
+  TrackTags,
 } from "../types/ipc";
 
 export function isTauriRuntime(): boolean {
@@ -68,16 +73,20 @@ export function resolveArtworkUrl(path: string | null | undefined): string | nul
 
 export const BUILT_IN_EQ_PRESETS: EqualizerPreset[] = [
   { id: "flat", name: "Flat", preampDb: 0, bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], builtIn: true },
-  { id: "bass-boost", name: "Bass Boost", preampDb: -1.5, bands: [6, 5, 4, 2, 0, 0, 0, 1, 2, 2], builtIn: true },
-  { id: "vocal", name: "Vocal Clarity", preampDb: 0, bands: [-2, -1, 0, 2, 4, 5, 4, 2, 0, -1], builtIn: true },
-  { id: "electronic", name: "Electronic", preampDb: -1, bands: [4.5, 3.5, 1.5, 0, -1.5, 1, 2.5, 4, 4.5, 5], builtIn: true },
-  { id: "acoustic", name: "Acoustic", preampDb: 0, bands: [2, 2, 1, 0, 1, 2, 3, 2.5, 2, 1.5], builtIn: true },
-  { id: "rock", name: "Rock", preampDb: -1, bands: [4, 3, 1.5, -1, -1.5, 0.5, 2.5, 4, 4.5, 4], builtIn: true },
-  { id: "late-night", name: "Late Night", preampDb: 1, bands: [-3, -2, 0, 1.5, 2, 2, 1.5, 0, -2, -3], builtIn: true },
+  { id: "bass-boost", name: "Bass Boost", preampDb: 1, bands: [6, 5, 4, 2, 0, 0, 0, 0, 0, 0], builtIn: true },
+  { id: "rock", name: "Rock", preampDb: 0, bands: [4.5, 3, -1, -2.5, -1.5, 1.5, 3.5, 4, 4.5, 4.5], builtIn: true },
+  { id: "pop", name: "Pop", preampDb: 0, bands: [-1.5, 1.5, 3.5, 4, 3, 0, -1.5, -1.5, -1, -1], builtIn: true },
+  { id: "jazz", name: "Jazz", preampDb: 0, bands: [3, 2, 1, 1.5, -1.5, -1.5, 0, 1.5, 2.5, 3], builtIn: true },
+  { id: "classical", name: "Classical", preampDb: 0, bands: [4, 3, 2.5, 2, -1.5, -1.5, 0, 2, 3, 3.5], builtIn: true },
+  { id: "vocal", name: "Vocal", preampDb: 0.5, bands: [-2, -1.5, -1, 2, 4, 4, 2.5, 1, 0, -1], builtIn: true },
+  { id: "electronic", name: "Electronic", preampDb: 1, bands: [4, 3.5, 1, 0, -2, 1.5, 1, 2.5, 4, 4.5], builtIn: true },
+  { id: "acoustic", name: "Acoustic", preampDb: 0, bands: [3.5, 2.5, 1.5, 1, 1, 1, 2, 3, 3.5, 3], builtIn: true },
+  { id: "club", name: "Club", preampDb: 1, bands: [0, 0, 2, 3.5, 3.5, 3.5, 2, 0, 0, 0], builtIn: true },
 ];
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   theme: "dark",
+  themePreset: "dynamic",
   adaptiveAccent: true,
   folders: [],
   spicyLyricsApiKey: "",
@@ -85,6 +94,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     enabled: false,
     durationMs: 3000,
     gapless: true,
+    curve: "equalPower",
   },
   equalizer: {
     enabled: false,
@@ -105,6 +115,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   },
   minimizeToTray: false,
   showMiniPlayerOnClose: false,
+  startupIntro: true,
+  playbackRate: 1.0,
 };
 
 // ---------------------------------------------------------------------------
@@ -151,6 +163,7 @@ const MOCK_TRACKS: Track[] = [
     genre: "J-Rock",
     year: 2020,
     trackNum: 1,
+    discNum: 1,
     durationMs: 252000,
     artworkPath: null,
     accentColor: "#6384ff",
@@ -171,6 +184,7 @@ const MOCK_TRACKS: Track[] = [
     genre: "Electronic",
     year: 2021,
     trackNum: 2,
+    discNum: 1,
     durationMs: 310000,
     artworkPath: null,
     accentColor: "#4ade80",
@@ -191,6 +205,7 @@ const MOCK_TRACKS: Track[] = [
     genre: "Synthpop",
     year: 2013,
     trackNum: 5,
+    discNum: 1,
     durationMs: 337000,
     artworkPath: null,
     accentColor: "#f59e0b",
@@ -211,6 +226,7 @@ const MOCK_TRACKS: Track[] = [
     genre: "Jazz Hop",
     year: 2005,
     trackNum: 1,
+    discNum: 1,
     durationMs: 175000,
     artworkPath: null,
     accentColor: "#ec4899",
@@ -231,6 +247,7 @@ const MOCK_TRACKS: Track[] = [
     genre: "J-Pop",
     year: 2020,
     trackNum: 3,
+    discNum: 1,
     durationMs: 263000,
     artworkPath: null,
     accentColor: "#38bdf8",
@@ -251,6 +268,7 @@ const MOCK_TRACKS: Track[] = [
     genre: "Jazz Hop",
     year: 2005,
     trackNum: 1,
+    discNum: 1,
     durationMs: 175000,
     artworkPath: null,
     accentColor: "#ec4899",
@@ -283,6 +301,10 @@ let mockPlaylists: Playlist[] = [
   },
 ];
 let mockPinnedTrackIds: string[] = ["trk-1", "trk-2", "trk-4"];
+let mockHomePins: HomePin[] = [
+  { type: "playlist", id: "pl-1" },
+  { type: "playlist", id: "pl-2" },
+];
 let mockSettings: AppSettings = {
   ...DEFAULT_APP_SETTINGS,
   folders: ["/Users/Music"],
@@ -519,6 +541,30 @@ export const api = {
       return updated;
     }),
 
+  getTrackTags: (trackId: string) =>
+    callIpc<TrackTags>("get_track_tags", { trackId }, () => {
+      const t = mockTracks.find((tr) => tr.id === trackId);
+      if (!t) throw new Error(`Track not found: ${trackId}`);
+      return {
+        trackId: t.id,
+        title: t.title,
+        artist: t.artist,
+        album: t.album,
+        albumArtist: t.albumArtist,
+        genre: t.genre,
+        year: t.year,
+        trackNum: t.trackNum,
+        discNum: t.discNum,
+        lyrics: "",
+        artworkPath: t.artworkPath,
+      };
+    }),
+
+  fetchCoverArt: (artist: string, album: string, title: string) =>
+    callIpc<FetchedCoverArt>("fetch_cover_art", { artist, album, title }, () => {
+      throw new Error("Artwork auto-fetch requires desktop runtime");
+    }),
+
   updateTrackTags: (input: TagUpdateInput) =>
     callIpc<Track>("update_track_tags", { input }, () => {
       mockTracks = mockTracks.map((t) =>
@@ -532,6 +578,7 @@ export const api = {
               genre: input.genre,
               year: input.year,
               trackNum: input.trackNum,
+              discNum: input.discNum,
             }
           : t
       );
@@ -570,6 +617,37 @@ export const api = {
       return [...mockPinnedTrackIds];
     }),
 
+  getHomePins: () =>
+    callIpc<HomePin[]>("get_home_pins", undefined, () => [...mockHomePins]),
+
+  toggleHomePin: (pinType: "album" | "playlist", id: string) =>
+    callIpc<HomePin[]>("toggle_home_pin", { pinType, id }, () => {
+      const idx = mockHomePins.findIndex((p) => p.type === pinType && p.id === id);
+      if (idx >= 0) {
+        mockHomePins = mockHomePins.filter((_, i) => i !== idx);
+      } else {
+        mockHomePins = [...mockHomePins, { type: pinType, id }];
+      }
+      if (pinType === "playlist") {
+        mockPlaylists = mockPlaylists.map((pl) =>
+          pl.id === id ? { ...pl, pinned: idx < 0 } : pl
+        );
+      }
+      return [...mockHomePins];
+    }),
+
+  moveHomePin: (pinType: "album" | "playlist", id: string, delta: number) =>
+    callIpc<HomePin[]>("move_home_pin", { pinType, id, delta }, () => {
+      const idx = mockHomePins.findIndex((p) => p.type === pinType && p.id === id);
+      const target = idx + delta;
+      if (idx >= 0 && target >= 0 && target < mockHomePins.length) {
+        const next = [...mockHomePins];
+        [next[idx], next[target]] = [next[target], next[idx]];
+        mockHomePins = next;
+      }
+      return [...mockHomePins];
+    }),
+
   getPlaylists: () =>
     callIpc<Playlist[]>("get_playlists", undefined, () => [...mockPlaylists]),
 
@@ -586,6 +664,14 @@ export const api = {
       return pl;
     }),
 
+  renamePlaylist: (playlistId: string, name: string) =>
+    callIpc<Playlist>("rename_playlist", { playlistId, name }, () => {
+      mockPlaylists = mockPlaylists.map((pl) =>
+        pl.id === playlistId ? { ...pl, name: name.trim(), updatedAt: Date.now() } : pl
+      );
+      return mockPlaylists.find((p) => p.id === playlistId)!;
+    }),
+
   addTrackToPlaylist: (playlistId: string, trackId: string) =>
     callIpc<Playlist>("add_track_to_playlist", { playlistId, trackId }, () => {
       mockPlaylists = mockPlaylists.map((pl) =>
@@ -596,9 +682,26 @@ export const api = {
       return mockPlaylists.find((p) => p.id === playlistId)!;
     }),
 
+  removeTrackFromPlaylist: (playlistId: string, trackId: string) =>
+    callIpc<Playlist>("remove_track_from_playlist", { playlistId, trackId }, () => {
+      mockPlaylists = mockPlaylists.map((pl) =>
+        pl.id === playlistId
+          ? {
+              ...pl,
+              trackIds: pl.trackIds.filter((id) => id !== trackId),
+              updatedAt: Date.now(),
+            }
+          : pl
+      );
+      return mockPlaylists.find((p) => p.id === playlistId)!;
+    }),
+
   deletePlaylist: (playlistId: string) =>
     callIpc<void>("delete_playlist", { playlistId }, () => {
       mockPlaylists = mockPlaylists.filter((p) => p.id !== playlistId);
+      mockHomePins = mockHomePins.filter(
+        (p) => !(p.type === "playlist" && p.id === playlistId)
+      );
     }),
 
   // Playback & Queue
@@ -790,13 +893,41 @@ export const api = {
       return { ...mockQueue };
     }),
 
-  setSleepTimer: (minutes: number | null) =>
-    callIpc<void>("set_sleep_timer", { minutes }, () => {
-      mockPlayback = {
-        ...mockPlayback,
-        sleepTimerRemainingMs: minutes && minutes > 0 ? minutes * 60_000 : null,
-      };
-      mockEmitter.emit("playback:state", { ...mockPlayback });
+  setSleepTimer: (
+    minutes: number | null,
+    options?: { endOfTrack?: boolean; fadeout?: boolean }
+  ) =>
+    callIpc<void>(
+      "set_sleep_timer",
+      {
+        minutes,
+        endOfTrack: options?.endOfTrack,
+        fadeout: options?.fadeout,
+      },
+      () => {
+        const ms = options?.endOfTrack
+          ? Math.max(1000, mockPlayback.durationMs - mockPlayback.positionMs)
+          : minutes && minutes > 0
+            ? minutes * 60_000
+            : null;
+        mockPlayback = {
+          ...mockPlayback,
+          sleepTimerRemainingMs: ms,
+        };
+        mockEmitter.emit("playback:state", { ...mockPlayback });
+      }
+    ),
+
+  extendSleepTimer: (additionalMinutes: number) =>
+    callIpc<void>("extend_sleep_timer", { additionalMinutes }, () => {
+      if (mockPlayback.sleepTimerRemainingMs !== null) {
+        mockPlayback = {
+          ...mockPlayback,
+          sleepTimerRemainingMs:
+            mockPlayback.sleepTimerRemainingMs + additionalMinutes * 60_000,
+        };
+        mockEmitter.emit("playback:state", { ...mockPlayback });
+      }
     }),
 
   // Lyrics
@@ -805,6 +936,11 @@ export const api = {
 
   refreshLyrics: (trackId: string) =>
     callIpc<SpicyLyrics>("refresh_lyrics", { trackId }, () => buildMockLyrics(trackId)),
+
+  clearLyricsCache: () =>
+    callIpc<void>("clear_lyrics_cache", undefined, () => {
+      // No-op in browser mode
+    }),
 
   // Equalizer & Crossfade
   setEqualizerConfig: (config: EqualizerConfig) =>
@@ -817,14 +953,38 @@ export const api = {
 
   saveEqPreset: (preset: Omit<EqualizerPreset, "id">) =>
     callIpc<EqualizerPreset>("save_eq_preset", { preset }, () => {
-      const created: EqualizerPreset = { ...preset, id: `eq-${Date.now()}`, builtIn: false };
-      mockEqPresets = [...mockEqPresets, created];
-      return created;
+      const trimmed = preset.name.trim();
+      const existing = mockEqPresets.find(
+        (p) => !p.builtIn && p.name.toLowerCase() === trimmed.toLowerCase(),
+      );
+      const saved: EqualizerPreset = {
+        ...preset,
+        name: trimmed,
+        id: existing?.id ?? `eq-${Date.now()}`,
+        builtIn: false,
+      };
+      mockEqPresets = existing
+        ? mockEqPresets.map((p) => (p.id === saved.id ? saved : p))
+        : [...mockEqPresets, saved];
+      return saved;
+    }),
+
+  deleteEqPreset: (id: string) =>
+    callIpc<boolean>("delete_eq_preset", { id }, () => {
+      const before = mockEqPresets.length;
+      mockEqPresets = mockEqPresets.filter((p) => p.id !== id || p.builtIn);
+      return mockEqPresets.length < before;
     }),
 
   setCrossfadeConfig: (config: CrossfadeConfig) =>
     callIpc<void>("set_crossfade_config", { config }, () => {
       mockSettings = { ...mockSettings, crossfade: config };
+    }),
+
+  setPlaybackRate: (rate: number) =>
+    callIpc<number>("set_playback_rate", { rate }, () => {
+      mockSettings = { ...mockSettings, playbackRate: rate };
+      return rate;
     }),
 
   // Duplicates & Stats
@@ -886,6 +1046,19 @@ export const api = {
       return { ...mockSettings };
     }),
 
+  savePlaybackSession: () =>
+    callIpc<void>("save_playback_session", undefined, () => {
+      // No-op in browser mode
+    }),
+
+  getPlaybackSession: () =>
+    callIpc<PlaybackSession | null>("get_playback_session", undefined, () => null),
+
+  setWindowTheme: (dark: boolean, background: string, text: string) =>
+    callIpc<void>("set_window_theme", { dark, background, text }, () => {
+      // No-op in browser mode
+    }),
+
   toggleMiniPlayer: (open?: boolean) =>
     callIpc<void>("toggle_mini_player", { open }, () => {
       // No-op in browser mode; in Tauri backend shows/hides `mini-player` window
@@ -922,5 +1095,27 @@ export const api = {
     }
     ensureMockTicker();
     return mockEmitter.on("library:progress", cb);
+  },
+
+  onMiniPlayerState: async (cb: Listener<boolean>): Promise<UnlistenFn> => {
+    if (isTauriRuntime()) {
+      return listen<boolean>("mini-player-state", (e) => cb(e.payload));
+    }
+    return () => {};
+  },
+
+  onPlaybackError: async (cb: Listener<string>): Promise<UnlistenFn> => {
+    if (isTauriRuntime()) {
+      return listen<string>("playback:error", (e) => cb(e.payload));
+    }
+    return () => {};
+  },
+
+  openExternalUrl: async (url: string): Promise<void> => {
+    if (isTauriRuntime()) {
+      await openUrl(url);
+    } else {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
   },
 };

@@ -14,12 +14,14 @@
 **A clean, offline-first music player for Windows, macOS, and Linux — no streaming, no accounts, just your music.**
 ---------
 [![Release](https://img.shields.io/github/v/release/real-Phraser/umimuko-music?style=flat-square&color=00A8BF)](https://github.com/real-Phraser/umimuko-music/releases)
-[![Windows](https://img.shields.io/badge/Windows-x64%20%7C%20ARM64-0078d4?style=flat-square&logo=win&logoColor=white)](https://github.com/real-Phraser/umimuko-music/releases)
+[![Windows](https://img.shields.io/badge/Windows-x64%20%7C%20ARM64-0078d4?style=flat-square&logo=windows&logoColor=white)](https://github.com/real-Phraser/umimuko-music/releases)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-3C1163?style=flat-square&logo=apple)](https://github.com/real-Phraser/umimuko-music/releases)
 [![Linux](https://img.shields.io/badge/Linux-x86__64%20%7C%20aarch64-FCC624?style=flat-square&logo=linux&logoColor=white)](https://github.com/real-Phraser/umimuko-music/releases)
 ---------
-[![CI](https://img.shields.io/github/actions/workflow/status/real-Phraser/umimuko-music/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/real-Phraser/umimuko-music/actions/workflows/ci.yml)
-[![Kotlin](https://img.shields.io/badge/Kotlin-2.2-7f52ff?style=flat-square&logo=kotlin)](https://kotlinlang.org)
+[![CI](https://img.shields.io/github/actions/workflow/status/real-Phraser/umimuko-music/ci.yml?branch=rewrite/tauri-v2&label=CI&style=flat-square)](https://github.com/real-Phraser/umimuko-music/actions/workflows/ci.yml)
+[![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri)](https://v2.tauri.app)
+[![Rust](https://img.shields.io/badge/Rust-stable-000000?style=flat-square&logo=rust)](https://www.rust-lang.org)
+[![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev)
 [![License](https://img.shields.io/github/license/real-Phraser/umimuko-music?style=flat-square)](LICENSE)
 
 </div>
@@ -28,14 +30,13 @@
 
 ## ✨ Features
 
-- 🎵 Plays MP3, FLAC, AAC, OGG, WAV and more
-- 📁 Organizes by Albums, Artists, Playlists and Folders
-- 🏠 Home with Pinned, Recently played and Recently added shelves
-- 🪟 Floating mini player that stays on top
-- 🌙 Dark and Light mode
-- 🎨 Album color accent that follows the cover art
-- 📋 Playback queue with drag-to-reorder and multi-select
-- ❤️ Liked songs, playlists, search, shuffle and repeat
+- 🎵 **Pure-Rust Audio Engine**: Plays MP3, FLAC, AAC/M4A, ALAC, OGG Vorbis, WAV, and AIFF with gapless playback, configurable crossfade (Equal-Power & Linear), 10-band `f64` biquad equalizer, and pitch-preserving WSOLA playback speed (`0.5x–2.0x`)
+- 📁 **Rich Library Management**: Organizes by Songs, Albums, Artists, Playlists, and Folders with SQLite WAL storage, duplicate detection, inline tag & cover art editing, and automatic `v0.26.1` data migration
+- 🏠 **Home & Discovery**: Pinned albums/playlists, Continue Listening session resume, Recently played, and Recently added shelves
+- 🎤 **Synced Lyrics**: Sidecar `.ttml` / `.lrc`, embedded tag lyrics, and optional Spicy Lyrics syllable-by-syllable karaoke view
+- 🪟 **Floating Mini Player & System Integration**: Always-on-top mini player, system tray controls, macOS native menu bar, Windows SMTC, MPRIS2, and customizable global/in-app keybindings
+- 🎨 **Adaptive & Fixed Themes**: 7 built-in Material 3 themes plus album-art-adaptive 36-bin HSV accent extraction
+- 📋 **Virtualized Queue & Library**: Smooth 60fps scrolling for large libraries with drag-to-reorder and multi-select queue management
 
 ---
 
@@ -57,57 +58,64 @@
 
 ## 🛒 Download
 
-Go to the **[Releases](https://github.com/real-Phraser/umimuko-music/releases)** page and download the package for your operating system and architecture:
-- **Windows** (x64, ARM64): `.msi` or `.exe` installer (bundled with VLC audio engine).
-- **macOS** (Apple Silicon `arm64`): `.dmg` package (requires VLC 3.x, available via `brew install --cask vlc` or [videolan.org](https://www.videolan.org)).
-- **Linux** (`x86_64`, `aarch64`): `.deb`, `.rpm`, or Arch Linux `.pkg.tar.zst` (requires system `vlc` package).
+Go to the **[Releases](https://github.com/real-Phraser/umimuko-music/releases)** page and download the self-contained installer for your operating system and architecture (no external media runtime required):
+- **Windows** (`x64`, `ARM64`): `.msi` (`x64`) or `.exe` NSIS installer.
+- **macOS** (Apple Silicon `arm64`, Intel `x64`): `.dmg` package.
+- **Linux** (`x86_64`, `aarch64`): `.deb`, `.rpm`, or `.AppImage` (`x86_64`).
 
 ---
 
 ## 🛠️ Build from source
 
-JDK 17 is required.
+### Prerequisites
+- **Node.js 22+** and **npm**
+- **Rust stable** toolchain (`rustup`)
+- **Linux only**: WebKitGTK 4.1, ALSA, DBus, and AppIndicator development libraries:
+  ```bash
+  sudo apt-get update && sudo apt-get install -y \
+    libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev \
+    libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+    libasound2-dev libdbus-1-dev patchelf
+  ```
 
-### macOS & Linux
-Supports macOS (Apple Silicon `arm64`) and Linux (`x86_64` and `aarch64`).
+### Development & Production Build
 ```bash
-# Run directly
-./gradlew run
+# Install frontend dependencies
+npm ci
 
-# Build portable application
-./BUILD-PORTABLE.sh
+# Launch desktop app in dev mode (Vite + Tauri v2)
+npm run tauri dev
 
-# Build installer package for current OS (.dmg on macOS, .deb/.rpm on Linux)
-./BUILD-INSTALLERS.sh
-
-# Build Arch Linux package (.pkg.tar.zst)
-./gradlew packageArchLinux
+# Build native release installer for the current OS
+npm run tauri build
 ```
 
-### Windows
-Supports both 64-bit Windows architectures (x64 and ARM64).
-```cmd
-# Run directly
-.\gradlew.bat run
+### Verification & Tests
+```bash
+# Rust backend unit & integration tests
+cargo test --manifest-path src-tauri/Cargo.toml
 
-# Build portable application
-.\BUILD-PORTABLE.cmd
+# Rust lints
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
-# Build installer (.exe / .msi)
-.\BUILD-INSTALLERS.cmd
+# Frontend typecheck, Vitest suite, and production bundle
+npm run typecheck
+npx vitest run
+npm run build
 ```
-
-> **Note for Windows developers:** Building standalone Windows distributions requires VLC 3.x (64-bit x64 or ARM64). The build script automatically attempts to download it, or you can provide it manually via `-PvlcDir=...` or the `UMIMUKO_VLC_DIR` environment variable. See [docs/README-VLC-Setup.md](docs/README-VLC-Setup.md) for details.
 
 ---
 
 ## 🔧 Built with
 
-- [Kotlin 2.2](https://kotlinlang.org) + [Compose Desktop 1.9](https://www.jetbrains.com/lp/compose-multiplatform/)
-- [Material 3](https://m3.material.io/) design system
-- [JAudioTagger](https://www.jthink.net/jaudiotagger/) for tag reading
-- [vlcj](https://github.com/caprica/vlcj) + VLC 3 for high-fidelity audio playback
-- Native media integrations: WinRT SMTC (Windows), MPRemoteCommandCenter (macOS), MPRIS2 (Linux)
+- [Tauri v2](https://v2.tauri.app) + [Rust](https://www.rust-lang.org)
+- [React 19](https://react.dev) + [TypeScript](https://www.typescriptlang.org) + [Zustand](https://zustand-demo.pmnd.rs) + [Tailwind CSS v4](https://tailwindcss.com)
+- [Symphonia](https://github.com/pdeljanov/Symphonia) + [CPAL](https://github.com/RustAudio/cpal) + [Rubato](https://github.com/HEnquist/rubato) + [Biquad](https://github.com/kfricke/biquad-rs) + WSOLA time-stretching
+- [Lofty](https://github.com/Serial-ATA/lofty-rs) for audio tag & cover art reading/writing
+- [Rusqlite](https://github.com/rusqlite/rusqlite) (SQLite WAL) for local library persistence
+- [Souvlaki](https://github.com/Sinono3/souvlaki) for native OS media controls (SMTC / MPRemoteCommandCenter / MPRIS2)
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for a detailed technical overview.
 
 ---
 

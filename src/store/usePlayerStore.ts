@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api } from "../api/tauri";
 import type {
+  PlaybackSession,
   PlaybackState,
   QueueSnapshot,
   RepeatMode,
@@ -10,11 +11,14 @@ import type {
 interface PlayerStore {
   playback: PlaybackState;
   queue: QueueSnapshot;
+  savedSession: PlaybackSession | null;
   lyrics: SpicyLyrics | null;
   lyricsLoading: boolean;
   fullPlayerOpen: boolean;
   fullPlayerTab: "lyrics" | "artwork";
   queueDrawerOpen: boolean;
+  miniPlayerOpen: boolean;
+  playbackError: string | null;
   initialized: boolean;
 
   init: () => Promise<() => void>;
@@ -30,12 +34,19 @@ interface PlayerStore {
   reorderQueue: (fromIndex: number, toIndex: number) => Promise<void>;
   removeFromQueue: (indices: number[]) => Promise<void>;
   enqueueTracks: (trackIds: string[], playNext?: boolean) => Promise<void>;
-  setSleepTimer: (minutes: number | null) => Promise<void>;
+  setSleepTimer: (
+    minutes: number | null,
+    options?: { endOfTrack?: boolean; fadeout?: boolean }
+  ) => Promise<void>;
+  extendSleepTimer: (additionalMinutes: number) => Promise<void>;
+  resumeSavedSession: () => Promise<void>;
   loadLyrics: (trackId: string) => Promise<void>;
   refreshLyrics: (trackId: string) => Promise<void>;
   setFullPlayerOpen: (open: boolean) => void;
   setFullPlayerTab: (tab: "lyrics" | "artwork") => void;
   setQueueDrawerOpen: (open: boolean) => void;
+  setMiniPlayerOpen: (open: boolean) => void;
+  clearPlaybackError: () => void;
 }
 
 const INITIAL_PLAYBACK: PlaybackState = {
@@ -61,31 +72,41 @@ const INITIAL_QUEUE: QueueSnapshot = {
 export const usePlayerStore = create<PlayerStore>((set, get) => ({
   playback: INITIAL_PLAYBACK,
   queue: INITIAL_QUEUE,
+  savedSession: null,
   lyrics: null,
   lyricsLoading: false,
   fullPlayerOpen: false,
   fullPlayerTab: "lyrics",
   queueDrawerOpen: false,
+  miniPlayerOpen: false,
+  playbackError: null,
   initialized: false,
 
   init: async () => {
-    const [playback, queue] = await Promise.all([
+    const [playback, queue, savedSession] = await Promise.all([
       api.getPlaybackState(),
       api.getQueue(),
+      api.getPlaybackSession().catch(() => null),
     ]);
-    set({ playback, queue, initialized: true });
+    set({ playback, queue, savedSession, initialized: true });
     if (playback.currentTrackId) {
       void get().loadLyrics(playback.currentTrackId);
     }
 
     const unlistenTick = await api.onPlaybackTick(({ positionMs, durationMs }) => {
-      set((s) => ({
-        playback: {
-          ...s.playback,
-          positionMs,
-          durationMs: durationMs || s.playback.durationMs,
-        },
-      }));
+      set((s) => {
+        const nextDur = durationMs || s.playback.durationMs;
+        if (s.playback.positionMs === positionMs && s.playback.durationMs === nextDur) {
+          return s;
+        }
+        return {
+          playback: {
+            ...s.playback,
+            positionMs,
+            durationMs: nextDur,
+          },
+        };
+      });
     });
 
     const unlistenState = await api.onPlaybackState((nextState) => {
@@ -100,10 +121,20 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       set({ queue: nextQueue });
     });
 
+    const unlistenMini = await api.onMiniPlayerState((open) => {
+      set({ miniPlayerOpen: open });
+    });
+
+    const unlistenError = await api.onPlaybackError((message) => {
+      set({ playbackError: message });
+    });
+
     return () => {
       unlistenTick();
       unlistenState();
       unlistenQueue();
+      unlistenMini();
+      unlistenError();
     };
   },
 
@@ -179,10 +210,28 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     set({ queue });
   },
 
-  setSleepTimer: async (minutes) => {
-    await api.setSleepTimer(minutes);
+  setSleepTimer: async (minutes, options) => {
+    await api.setSleepTimer(minutes, options);
     const playback = await api.getPlaybackState();
     set({ playback });
+  },
+
+  extendSleepTimer: async (additionalMinutes) => {
+    await api.extendSleepTimer(additionalMinutes);
+    const playback = await api.getPlaybackState();
+    set({ playback });
+  },
+
+  resumeSavedSession: async () => {
+    const session = get().savedSession;
+    if (!session || session.queueTrackIds.length === 0) return;
+    const idx = Math.max(0, Math.min(session.currentIndex, session.queueTrackIds.length - 1));
+    const targetId = session.queueTrackIds[idx];
+    if (!targetId) return;
+    await get().playTrack(targetId, session.queueTrackIds);
+    if (session.positionMs > 0) {
+      await get().seek(session.positionMs);
+    }
   },
 
   loadLyrics: async (trackId) => {
@@ -212,4 +261,6 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   setFullPlayerOpen: (open) => set({ fullPlayerOpen: open }),
   setFullPlayerTab: (tab) => set({ fullPlayerTab: tab }),
   setQueueDrawerOpen: (open) => set({ queueDrawerOpen: open }),
+  setMiniPlayerOpen: (open) => set({ miniPlayerOpen: open }),
+  clearPlaybackError: () => set({ playbackError: null }),
 }));

@@ -27,12 +27,20 @@ pub enum RepeatMode {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EditableQueue {
     tracks: Vec<TrackRef>,
+    #[serde(default)]
+    keys: Vec<u64>,
+    #[serde(default = "default_next_key")]
+    next_key: u64,
     current_index: Option<usize>,
     repeat_mode: RepeatMode,
     shuffled: bool,
     shuffle_order: Vec<usize>,
     shuffle_pos: Option<usize>,
     rng_state: u64,
+}
+
+fn default_next_key() -> u64 {
+    1
 }
 
 impl Default for EditableQueue {
@@ -46,6 +54,8 @@ impl EditableQueue {
     pub fn new() -> Self {
         Self {
             tracks: Vec::new(),
+            keys: Vec::new(),
+            next_key: 1,
             current_index: None,
             repeat_mode: RepeatMode::Off,
             shuffled: false,
@@ -53,6 +63,28 @@ impl EditableQueue {
             shuffle_pos: None,
             rng_state: 0x9E37_79B9_7F4A_7C15,
         }
+    }
+
+    fn alloc_key(&mut self) -> u64 {
+        let k = self.next_key;
+        self.next_key = self.next_key.wrapping_add(1).max(1);
+        k
+    }
+
+    pub fn keys(&self) -> &[u64] {
+        &self.keys
+    }
+
+    pub fn shuffle_order(&self) -> &[usize] {
+        &self.shuffle_order
+    }
+
+    pub fn current_key(&self) -> Option<u64> {
+        self.current_index.and_then(|i| self.keys.get(i).copied())
+    }
+
+    pub fn index_of_key(&self, key: u64) -> Option<usize> {
+        self.keys.iter().position(|&k| k == key)
     }
 
     /// Create a queue initialized with `tracks` and an optional starting index.
@@ -163,6 +195,7 @@ impl EditableQueue {
 
     /// Replace all tracks in the queue.
     pub fn set_tracks(&mut self, tracks: Vec<TrackRef>, start_index: Option<usize>) {
+        self.keys = (0..tracks.len()).map(|_| self.alloc_key()).collect();
         self.tracks = tracks;
         self.current_index = start_index.filter(|&i| i < self.tracks.len());
         if self.shuffled {
@@ -191,6 +224,10 @@ impl EditableQueue {
         }
         let item = self.tracks.remove(from);
         self.tracks.insert(to, item);
+        if from < self.keys.len() && to <= self.keys.len() {
+            let key = self.keys.remove(from);
+            self.keys.insert(to, key);
+        }
 
         if let Some(curr) = self.current_index {
             self.current_index = Some(remap_index_after_move(curr, from, to));
@@ -220,14 +257,20 @@ impl EditableQueue {
 
         // Build old_index -> new_index map for surviving tracks.
         let mut new_tracks = Vec::with_capacity(self.tracks.len() - remove_set.len());
+        let mut new_keys = Vec::with_capacity(self.tracks.len() - remove_set.len());
         let mut old_to_new: Vec<Option<usize>> = vec![None; self.tracks.len()];
+        let old_keys = std::mem::take(&mut self.keys);
         for (old_idx, track) in self.tracks.drain(..).enumerate() {
             if !remove_set.contains(&old_idx) {
                 old_to_new[old_idx] = Some(new_tracks.len());
                 new_tracks.push(track);
+                if let Some(&k) = old_keys.get(old_idx) {
+                    new_keys.push(k);
+                }
             }
         }
         self.tracks = new_tracks;
+        self.keys = new_keys;
 
         // Update current_index.
         self.current_index = match self.current_index {
@@ -266,7 +309,9 @@ impl EditableQueue {
             Some(curr) => (curr + 1).min(self.tracks.len()),
             None => 0,
         };
+        let key = self.alloc_key();
         self.tracks.insert(insert_idx, track);
+        self.keys.insert(insert_idx, key);
 
         if let Some(curr) = self.current_index {
             if insert_idx <= curr {
@@ -290,7 +335,9 @@ impl EditableQueue {
     /// Append a track to the end of the queue.
     pub fn add_to_queue(&mut self, track: TrackRef) {
         let new_idx = self.tracks.len();
+        let key = self.alloc_key();
         self.tracks.push(track);
+        self.keys.push(key);
         if self.shuffled {
             self.shuffle_order.push(new_idx);
         }
@@ -299,9 +346,22 @@ impl EditableQueue {
     /// Remove all tracks from the queue.
     pub fn clear(&mut self) {
         self.tracks.clear();
+        self.keys.clear();
         self.current_index = None;
         self.shuffle_order.clear();
         self.shuffle_pos = None;
+    }
+
+    /// Updates metadata for any queue entries matching `updated.id`. Returns `true` if any matched.
+    pub fn update_track_metadata(&mut self, updated: &TrackRef) -> bool {
+        let mut changed = false;
+        for tr in &mut self.tracks {
+            if tr.id == updated.id {
+                *tr = updated.clone();
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Peek at the next track index for automatic progression (e.g. gapless/crossfade)
@@ -489,5 +549,79 @@ mod tests {
         assert_eq!(visited.len(), 5);
         let unique: HashSet<String> = visited.into_iter().collect();
         assert_eq!(unique.len(), 5);
+    }
+
+    #[test]
+    fn test_monotonic_keys_across_mutations() {
+        let mut q = EditableQueue::with_tracks(sample_tracks(3), Some(0));
+        let initial_keys = q.keys().to_vec();
+        assert_eq!(initial_keys.len(), 3);
+        q.add_to_queue(make_track("t3"));
+        q.play_next(make_track("t4"));
+        let all_keys: HashSet<u64> = q.keys().iter().copied().collect();
+        assert_eq!(all_keys.len(), 5);
+    }
+
+    #[test]
+    fn test_remove_active_track_first_middle_last_and_all() {
+        let mut q = EditableQueue::with_tracks(sample_tracks(4), Some(0));
+        q.remove_indices(&[0]);
+        assert_eq!(q.current_index(), Some(0));
+        assert_eq!(q.current_track().unwrap().id, "t1");
+
+        q.set_current_index(1);
+        q.remove_indices(&[1]);
+        assert_eq!(q.current_index(), Some(1));
+        assert_eq!(q.current_track().unwrap().id, "t3");
+
+        q.remove_indices(&[1]);
+        assert_eq!(q.current_index(), Some(0));
+        assert_eq!(q.current_track().unwrap().id, "t1");
+
+        q.remove_indices(&[0]);
+        assert_eq!(q.current_index(), None);
+        assert!(q.tracks().is_empty());
+    }
+
+    #[test]
+    fn test_enqueue_into_empty_queue_and_advance_prev_boundaries() {
+        let mut q = EditableQueue::new();
+        q.add_to_queue(make_track("first"));
+        assert_eq!(q.tracks().len(), 1);
+        q.set_current_index(0);
+        assert_eq!(q.advance_prev().unwrap().id, "first");
+        q.set_repeat_mode(RepeatMode::All);
+        assert_eq!(q.advance_prev().unwrap().id, "first");
+    }
+
+    #[test]
+    fn test_set_tracks_replaces_queue_and_clamps_index() {
+        let mut q = EditableQueue::with_tracks(sample_tracks(3), Some(2));
+        q.set_tracks(sample_tracks(2), Some(99));
+        assert_eq!(q.tracks().len(), 2);
+        assert_eq!(q.current_index(), None);
+        q.set_tracks(sample_tracks(2), Some(1));
+        assert_eq!(q.current_index(), Some(1));
+    }
+
+    #[test]
+    fn test_clear_queue_resets_state() {
+        let mut q = EditableQueue::with_tracks(sample_tracks(4), Some(1));
+        q.set_shuffled(true);
+        q.clear();
+        assert!(q.tracks().is_empty());
+        assert_eq!(q.current_index(), None);
+    }
+
+    #[test]
+    fn test_shuffle_toggle_off_restores_linear_navigation() {
+        let mut q = EditableQueue::with_tracks(sample_tracks(4), Some(1));
+        q.set_seed(77);
+        q.set_shuffled(true);
+        assert!(q.is_shuffled());
+        q.set_shuffled(false);
+        assert!(!q.is_shuffled());
+        assert_eq!(q.current_index(), Some(1));
+        assert_eq!(q.advance_next(false).unwrap().id, "t2");
     }
 }

@@ -1,49 +1,65 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { useLibraryStore } from "../store/useLibraryStore";
 import { usePlayerStore } from "../store/usePlayerStore";
-import type { Track } from "../types/ipc";
+import type { Playlist, Track } from "../types/ipc";
 import { formatDuration } from "../utils/format";
 import { Artwork } from "./Artwork";
 import { Icon } from "./Icon";
+
+const EMPTY_PLAYLISTS: Playlist[] = [];
 
 interface TrackRowProps {
   track: Track;
   index: number;
   queueIds?: string[];
   showAlbum?: boolean;
+  openUpward?: boolean;
+  onMenuOpenChange?: (open: boolean) => void;
   onOpenAlbum?: (album: string) => void;
   onOpenArtist?: (artist: string) => void;
+  onRemoveFromPlaylist?: () => void;
 }
 
-export function TrackRow({
+export const TrackRow = memo(function TrackRow({
   track,
   queueIds,
   showAlbum = true,
+  openUpward = false,
+  onMenuOpenChange,
   onOpenAlbum,
   onOpenArtist,
+  onRemoveFromPlaylist,
 }: TrackRowProps) {
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuOpen, setMenuOpenState] = useState(false);
   const [addPlaylistOpen, setAddPlaylistOpen] = useState(false);
   const [newPlaylistOpen, setNewPlaylistOpen] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState("");
 
-  const currentTrackId = usePlayerStore((s) => s.playback.currentTrackId);
-  const status = usePlayerStore((s) => s.playback.status);
+  const setMenuOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    setMenuOpenState((prev) => {
+      const resolved = typeof next === "function" ? next(prev) : next;
+      if (resolved !== prev) {
+        onMenuOpenChange?.(resolved);
+      }
+      return resolved;
+    });
+  };
+
+  const isActive = usePlayerStore((s) => s.playback.currentTrackId === track.id);
+  const isPlaying = usePlayerStore(
+    (s) => s.playback.currentTrackId === track.id && s.playback.status === "playing"
+  );
   const playTrack = usePlayerStore((s) => s.playTrack);
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
   const enqueueTracks = usePlayerStore((s) => s.enqueueTracks);
 
-  const pinnedTrackIds = useLibraryStore((s) => s.pinnedTrackIds);
-  const playlists = useLibraryStore((s) => s.playlists);
+  const isPinned = useLibraryStore((s) => s.pinnedTrackIds.includes(track.id));
+  const playlists = useLibraryStore((s) => (addPlaylistOpen ? s.playlists : EMPTY_PLAYLISTS));
   const toggleLike = useLibraryStore((s) => s.toggleLike);
   const togglePin = useLibraryStore((s) => s.togglePin);
   const createPlaylist = useLibraryStore((s) => s.createPlaylist);
   const addTrackToPlaylist = useLibraryStore((s) => s.addTrackToPlaylist);
   const openTagEditor = useLibraryStore((s) => s.openTagEditor);
-
-  const isActive = currentTrackId === track.id;
-  const isPlaying = isActive && status === "playing";
-  const isPinned = pinnedTrackIds.includes(track.id);
 
   const handlePlay = () => {
     if (isActive) {
@@ -152,7 +168,9 @@ export function TrackRow({
                   onClick={() => setMenuOpen(false)}
                 />
                 <div
-                  className="absolute right-0 top-10 z-40 w-60 py-1.5 rounded-xl shadow-2xl border"
+                  className={`absolute right-0 ${
+                    openUpward ? "bottom-10" : "top-10"
+                  } z-40 w-60 py-1.5 rounded-xl shadow-2xl border`}
                   style={{
                     backgroundColor: "var(--surface-3)",
                     borderColor: "var(--outline)",
@@ -242,6 +260,20 @@ export function TrackRow({
                       <span className="truncate">
                         Go to artist: {track.artist || "Unknown artist"}
                       </span>
+                    </button>
+                  )}
+                  {onRemoveFromPlaylist && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onRemoveFromPlaylist();
+                        setMenuOpen(false);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium flex items-center gap-3 hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
+                      style={{ color: "var(--danger)" }}
+                    >
+                      <Icon name="remove" size={18} />
+                      <span>Remove from playlist</span>
                     </button>
                   )}
                 </div>
@@ -390,4 +422,4 @@ export function TrackRow({
       )}
     </>
   );
-}
+});

@@ -4,10 +4,12 @@ on:
   push:
     branches:
       - main
+      - 'rewrite/**'
       - 'feat/**'
   pull_request:
     branches:
       - main
+      - 'rewrite/**'
   workflow_dispatch:
 
 concurrency:
@@ -16,69 +18,107 @@ concurrency:
 
 jobs:
   test:
-    name: Test (${{ matrix.os }} - ${{ matrix.arch }})
+    name: CI (${{ matrix.platform }} - ${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
-    env:
-      JAVA_TOOL_OPTIONS: -Dfile.encoding=UTF-8
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
+            platform: linux
             arch: x64
+            rust_target: x86_64-unknown-linux-gnu
+            run_tests: true
           - os: ubuntu-24.04-arm
+            platform: linux
             arch: arm64
+            rust_target: aarch64-unknown-linux-gnu
+            run_tests: true
           - os: macos-latest
+            platform: macos
             arch: arm64
-          - os: windows-latest
+            rust_target: aarch64-apple-darwin
+            run_tests: true
+          - os: macos-latest
+            platform: macos
             arch: x64
+            rust_target: x86_64-apple-darwin
+            run_tests: false
+          - os: windows-latest
+            platform: windows
+            arch: x64
+            rust_target: x86_64-pc-windows-msvc
+            run_tests: true
           - os: windows-11-arm
+            platform: windows
             arch: arm64
-            distribution: zulu
+            rust_target: aarch64-pc-windows-msvc
+            run_tests: true
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v5
-        with:
-          distribution: ${{ matrix.distribution || 'temurin' }}
-          java-version: 17
-          architecture: ${{ matrix.arch }}
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v5
-
-      - name: Install Linux dependencies
+      - name: Install Linux Tauri & audio dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libvlc-dev vlc
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libasound2-dev \
+            libdbus-1-dev \
+            patchelf
 
-      - name: Install macOS dependencies
-        if: runner.os == 'macOS'
-        run: |
-          brew install --cask vlc
-
-      - name: Make gradlew executable
-        if: runner.os != 'Windows'
-        run: chmod +x ./gradlew
-
-      - name: Run test suite and model verification
-        if: runner.os != 'Windows'
-        run: ./gradlew check checkDataModels --no-daemon --stacktrace
-
-      - name: Run test suite and model verification (Windows)
-        if: runner.os == 'Windows'
-        run: .\gradlew.bat check checkDataModels --no-daemon --stacktrace
-
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@v6
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
         with:
-          name: test-results-${{ matrix.os }}-${{ matrix.arch }}
-          path: |
-            build/reports/tests/test/
-            build/test-results/test/
-          if-no-files-found: ignore
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+          components: clippy
+
+      - name: Cache Cargo & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          key: ${{ matrix.rust_target }}
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Typecheck frontend
+        run: npm run typecheck
+
+      - name: Run frontend unit & component tests
+        run: npx vitest run
+
+      - name: Build frontend bundle
+        run: npm run build
+
+      - name: Run Rust clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --target ${{ matrix.rust_target }} -- -D warnings
+
+      - name: Run Rust unit & integration tests
+        if: matrix.run_tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --target ${{ matrix.rust_target }}
+
+      - name: Verify macOS x64 test binary (cross-compiled)
+        if: ${{ !matrix.run_tests }}
+        run: |
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            cargo test --manifest-path src-tauri/Cargo.toml --target ${{ matrix.rust_target }}
+          else
+            cargo test --manifest-path src-tauri/Cargo.toml --target ${{ matrix.rust_target }} --no-run
+          fi

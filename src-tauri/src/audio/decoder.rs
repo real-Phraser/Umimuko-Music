@@ -22,6 +22,8 @@ pub enum DecoderError {
     MissingParameters,
     #[error("symphonia error: {0}")]
     Symphonia(#[from] SymphoniaError),
+    #[error("unsupported audio format: {0}")]
+    UnsupportedFormat(String),
 }
 
 /// Decoded audio stream metadata.
@@ -54,18 +56,31 @@ impl AudioDecoder {
 
         let mut hint = Hint::new();
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            let lower = ext.to_ascii_lowercase();
+            if lower == "opus" || lower == "wma" {
+                return Err(DecoderError::UnsupportedFormat(format!(
+                    ".{lower} playback is not supported"
+                )));
+            }
             hint.with_extension(ext);
         }
 
-        let probed = symphonia::default::get_probe().format(
-            &hint,
-            mss,
-            &FormatOptions {
-                enable_gapless: true,
-                ..Default::default()
-            },
-            &MetadataOptions::default(),
-        )?;
+        let probed = symphonia::default::get_probe()
+            .format(
+                &hint,
+                mss,
+                &FormatOptions {
+                    enable_gapless: true,
+                    ..Default::default()
+                },
+                &MetadataOptions::default(),
+            )
+            .map_err(|err| match err {
+                SymphoniaError::Unsupported(msg) => {
+                    DecoderError::UnsupportedFormat(msg.to_string())
+                }
+                other => DecoderError::Symphonia(other),
+            })?;
 
         let format = probed.format;
         let track = format

@@ -1,11 +1,13 @@
 import {
   closestCenter,
   DndContext,
+  DragOverlay,
   KeyboardSensor,
   PointerSensor,
   useSensor,
   useSensors,
   type DragEndEvent,
+  type DragStartEvent,
 } from "@dnd-kit/core";
 import {
   SortableContext,
@@ -14,21 +16,15 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLibraryStore } from "../store/useLibraryStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import type { Track } from "../types/ipc";
+import { ArtistNames } from "../utils/libraryIndex";
+import { useVirtualList } from "../utils/useVirtualList";
 import { Artwork } from "./Artwork";
+import { AutoHideListScrollbar } from "./AutoHideListScrollbar";
 import { Icon } from "./Icon";
-
-function splitArtists(raw: string): string[] {
-  const cleaned = raw.trim();
-  if (!cleaned) return [];
-  return cleaned
-    .split(/\s*(?:,|&|;|\/|\bfeat\.?\b|\bft\.?\b)\s*/i)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
 
 interface SortableQueueItemProps {
   id: string;
@@ -78,7 +74,7 @@ function SortableQueueItem({
     isDragging,
   } = useSortable({ id });
 
-  const artists = splitArtists(track.artist);
+  const artists = ArtistNames.split(track.artist);
   const openUpward = total > 4 && index >= total - 2;
 
   const style = {
@@ -277,6 +273,7 @@ function SortableQueueItem({
 
 export function QueueDrawer() {
   const queueDrawerOpen = usePlayerStore((s) => s.queueDrawerOpen);
+  const fullPlayerOpen = usePlayerStore((s) => s.fullPlayerOpen);
   const setQueueDrawerOpen = usePlayerStore((s) => s.setQueueDrawerOpen);
   const setFullPlayerOpen = usePlayerStore((s) => s.setFullPlayerOpen);
   const queue = usePlayerStore((s) => s.queue);
@@ -295,12 +292,144 @@ export function QueueDrawer() {
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [playlistName, setPlaylistName] = useState("");
   const [savingPlaylist, setSavingPlaylist] = useState(false);
-  const nowSectionRef = useRef<HTMLDivElement | null>(null);
+  const [activeDragId, setActiveDragId] = useState<string | null>(null);
+  const queueScrollRef = useRef<HTMLDivElement | null>(null);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
   );
+
+  const total = queue.items.length;
+  const current = queue.currentIndex;
+  const hasCurrent = current >= 0 && current < total;
+
+  // Monotonic queue entry keys (EditableQueue.keys)
+  const keyForIndex = useCallback(
+    (qi: number) => {
+      const k = queue.keys?.[qi];
+      return k !== undefined ? `qkey:${k}` : `${queue.items[qi]?.id ?? "trk"}__${qi}`;
+    },
+    [queue.keys, queue.items]
+  );
+
+  // Shuffled order visibility: when shuffle is active and shuffleOrder is valid, display in shuffleOrder
+  const isShuffleOrder =
+    queue.shuffle &&
+    Array.isArray(queue.shuffleOrder) &&
+    queue.shuffleOrder.length === total;
+
+  const displayOrder = useMemo<number[]>(
+    () =>
+      isShuffleOrder
+        ? queue.shuffleOrder!
+        : Array.from({ length: total }, (_, i) => i),
+    [isShuffleOrder, queue.shuffleOrder, total]
+  );
+
+  const displayCurrentPos = hasCurrent ? displayOrder.indexOf(current) : -1;
+  const hasDisplayCurrent = displayCurrentPos >= 0;
+
+  const displayItemIds = useMemo(
+    () => displayOrder.map((qi) => keyForIndex(qi)),
+    [displayOrder, keyForIndex]
+  );
+
+  type VirtualQueueEntry =
+    | { kind: "header"; id: string; label: string }
+    | { kind: "row"; id: string; queueIdx: number; displayPos: number; track: Track };
+
+  const { virtualEntries, nowSectionVirtualIndex, rowVirtualIndexById, rowVirtualIndexByQueueIdx } =
+    useMemo(() => {
+      const entries: VirtualQueueEntry[] = [];
+      const byId = new Map<string, number>();
+      const byQueueIdx = new Map<number, number>();
+      let nowIdx: number | null = null;
+
+      if (total > 0) {
+        if (hasDisplayCurrent && displayCurrentPos > 0) {
+          entries.push({ kind: "header", id: "hdr:played", label: "Played" });
+          for (let pos = 0; pos < displayCurrentPos; pos += 1) {
+            const qi = displayOrder[pos];
+            const track = queue.items[qi];
+            if (!track) continue;
+            const id = displayItemIds[pos];
+            byId.set(id, entries.length);
+            byQueueIdx.set(qi, entries.length);
+            entries.push({ kind: "row", id, queueIdx: qi, displayPos: pos, track });
+          }
+        }
+
+        if (hasDisplayCurrent) {
+          nowIdx = entries.length;
+          entries.push({ kind: "header", id: "hdr:now", label: "Now playing" });
+          const qi = displayOrder[displayCurrentPos];
+          const track = queue.items[qi];
+          if (track) {
+            const id = displayItemIds[displayCurrentPos];
+            byId.set(id, entries.length);
+            byQueueIdx.set(qi, entries.length);
+            entries.push({
+              kind: "row",
+              id,
+              queueIdx: qi,
+              displayPos: displayCurrentPos,
+              track,
+            });
+          }
+        }
+
+        const nextStart = hasDisplayCurrent ? displayCurrentPos + 1 : 0;
+        if (nextStart < total) {
+          entries.push({ kind: "header", id: "hdr:next", label: "Next up" });
+          for (let pos = nextStart; pos < total; pos += 1) {
+            const qi = displayOrder[pos];
+            const track = queue.items[qi];
+            if (!track) continue;
+            const id = displayItemIds[pos];
+            byId.set(id, entries.length);
+            byQueueIdx.set(qi, entries.length);
+            entries.push({ kind: "row", id, queueIdx: qi, displayPos: pos, track });
+          }
+        }
+      }
+
+      return {
+        virtualEntries: entries,
+        nowSectionVirtualIndex: nowIdx,
+        rowVirtualIndexById: byId,
+        rowVirtualIndexByQueueIdx: byQueueIdx,
+      };
+    }, [total, hasDisplayCurrent, displayCurrentPos, displayOrder, queue.items, displayItemIds]);
+
+  const pinnedQueueIndices = useMemo(() => {
+    const pins: number[] = [];
+    if (activeDragId) {
+      const idx = rowVirtualIndexById.get(activeDragId);
+      if (idx !== undefined) pins.push(idx);
+    }
+    if (rowMenuIndex !== null) {
+      const idx = rowVirtualIndexByQueueIdx.get(rowMenuIndex);
+      if (idx !== undefined) pins.push(idx);
+    }
+    return pins.length > 0 ? pins : undefined;
+  }, [activeDragId, rowMenuIndex, rowVirtualIndexById, rowVirtualIndexByQueueIdx]);
+
+  const getQueueEntryHeight = useCallback(
+    (idx: number) => (virtualEntries[idx]?.kind === "header" ? 32 : 58),
+    [virtualEntries]
+  );
+
+  const virtualQueue = useVirtualList({
+    scrollRef: queueScrollRef,
+    count: queueDrawerOpen ? virtualEntries.length : 0,
+    getItemHeight: getQueueEntryHeight,
+    overscan: 10,
+    defaultViewportHeight: 460,
+    pinnedIndices: pinnedQueueIndices,
+  });
+
+  const selectedSet = useMemo(() => new Set(selectedIndices), [selectedIndices]);
 
   useEffect(() => {
     if (!queueDrawerOpen) return;
@@ -308,7 +437,10 @@ export function QueueDrawer() {
     setHeaderMenuOpen(false);
     setRowMenuIndex(null);
     setSaveModalOpen(false);
+  }, [queueDrawerOpen]);
 
+  useEffect(() => {
+    if (!queueDrawerOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (saveModalOpen) {
@@ -323,27 +455,41 @@ export function QueueDrawer() {
   }, [queueDrawerOpen, saveModalOpen, setQueueDrawerOpen]);
 
   useEffect(() => {
-    if (queueDrawerOpen && nowSectionRef.current) {
-      nowSectionRef.current.scrollIntoView({ block: "start" });
-    }
+    if (!queueDrawerOpen || nowSectionVirtualIndex === null) return;
+    const targetTop = virtualQueue.offsets[nowSectionVirtualIndex] ?? 0;
+    const raf = requestAnimationFrame(() => {
+      if (queueScrollRef.current) {
+        queueScrollRef.current.scrollTop = targetTop;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+    // Intentionally scroll only when opening the drawer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queueDrawerOpen]);
 
   if (!queueDrawerOpen) return null;
 
-  const total = queue.items.length;
-  const current = queue.currentIndex;
-  const hasCurrent = current >= 0 && current < total;
-  const itemIds = queue.items.map((t, idx) => `${t.id}__${idx}`);
   const selecting = selectedIndices.length > 0;
 
+  const activeDragPos = activeDragId ? displayItemIds.indexOf(activeDragId) : -1;
+  const activeDragTrack =
+    activeDragPos >= 0 ? queue.items[displayOrder[activeDragPos]] : null;
+
+  const handleDragStart = (event: DragStartEvent) => {
+    setActiveDragId(String(event.active.id));
+  };
+
   const handleDragEnd = (event: DragEndEvent) => {
+    setActiveDragId(null);
     const { active, over } = event;
     if (!over || active.id === over.id) return;
-    const oldIndex = itemIds.indexOf(String(active.id));
-    const newIndex = itemIds.indexOf(String(over.id));
-    if (oldIndex >= 0 && newIndex >= 0) {
+    const oldDisplayPos = displayItemIds.indexOf(String(active.id));
+    const newDisplayPos = displayItemIds.indexOf(String(over.id));
+    if (oldDisplayPos >= 0 && newDisplayPos >= 0) {
+      const fromQueueIdx = displayOrder[oldDisplayPos];
+      const toQueueIdx = displayOrder[newDisplayPos];
       setSelectedIndices([]);
-      void reorderQueue(oldIndex, newIndex);
+      void reorderQueue(fromQueueIdx, toQueueIdx);
     }
   };
 
@@ -382,9 +528,8 @@ export function QueueDrawer() {
     }
   };
 
-  const renderSectionLabel = (text: string, isNow = false) => (
+  const renderSectionLabel = (text: string) => (
     <div
-      ref={isNow ? nowSectionRef : undefined}
       className="pl-4 pt-2.5 pb-1 text-xs font-medium"
       style={{ color: "var(--text-secondary)" }}
     >
@@ -392,34 +537,35 @@ export function QueueDrawer() {
     </div>
   );
 
-  const renderRow = (track: Track, idx: number) => {
-    const isCurrent = idx === current;
-    const isPlayed = hasCurrent && idx < current;
+  const renderRow = (track: Track, queueIdx: number, displayPos: number) => {
+    const isCurrent = queueIdx === current;
+    const isPlayed = hasDisplayCurrent && displayPos < displayCurrentPos;
+    const rowId = keyForIndex(queueIdx);
     return (
       <SortableQueueItem
-        key={itemIds[idx]}
-        id={itemIds[idx]}
+        key={rowId}
+        id={rowId}
         track={track}
-        index={idx}
+        index={displayPos}
         total={total}
         isCurrent={isCurrent}
         isPlayed={isPlayed}
-        selected={selectedIndices.includes(idx)}
+        selected={selectedSet.has(queueIdx)}
         selecting={selecting}
-        menuOpen={rowMenuIndex === idx}
+        menuOpen={rowMenuIndex === queueIdx}
         onToggleMenu={() =>
-          setRowMenuIndex((prev) => (prev === idx ? null : idx))
+          setRowMenuIndex((prev) => (prev === queueIdx ? null : queueIdx))
         }
         onCloseMenu={() => setRowMenuIndex(null)}
-        onToggleSelect={toggleSelect}
+        onToggleSelect={() => toggleSelect(queueIdx)}
         onPlay={(id) => void playTrack(id)}
         onMoveBy={(delta) => {
-          const target = idx + delta;
-          if (target >= 0 && target < total) {
-            void reorderQueue(idx, target);
+          const targetDisplayPos = displayPos + delta;
+          if (targetDisplayPos >= 0 && targetDisplayPos < total) {
+            void reorderQueue(queueIdx, displayOrder[targetDisplayPos]);
           }
         }}
-        onRemove={() => void removeFromQueue([idx])}
+        onRemove={() => void removeFromQueue([queueIdx])}
         onOpenAlbum={() => {
           setQueueDrawerOpen(false);
           setFullPlayerOpen(false);
@@ -450,12 +596,16 @@ export function QueueDrawer() {
         }
       }}
     >
-      {/* QueueTheme.kt: surfaceContainer = lerp(surface, primary, 0.06f), width=440dp, heightIn(max=600dp) */}
+      {/* QueueTheme.kt: surfaceContainer = lerp(surface, primary, 0.06f), outlineVariant = lerp(surface, primary, 0.22f) */}
       <div
-        className="w-[440px] max-w-[calc(100vw-32px)] max-h-[600px] rounded-[28px] flex flex-col overflow-hidden adaptive-transition pt-5 pb-3 px-2"
+        className="w-[440px] max-w-[calc(100vw-32px)] max-h-[600px] rounded-[28px] flex flex-col overflow-hidden adaptive-transition dialog-motion-enter pt-5 pb-3 px-2"
         style={{
-          backgroundColor: "color-mix(in srgb, var(--surface-1) 94%, var(--accent) 6%)",
-          border: "1px solid var(--outline)",
+          backgroundColor: fullPlayerOpen
+            ? "color-mix(in srgb, var(--surface-1) 94%, var(--accent) 6%)"
+            : "color-mix(in srgb, var(--surface-1) 94%, var(--accent) 6%)",
+          border: fullPlayerOpen
+            ? "1px solid color-mix(in srgb, var(--surface-1) 78%, var(--accent) 22%)"
+            : "1px solid var(--outline)",
           boxShadow: "var(--shadow-elevated)",
           color: "var(--text-primary)",
         }}
@@ -502,10 +652,23 @@ export function QueueDrawer() {
           <div className="pl-4 flex items-center justify-between gap-1">
             <div className="min-w-0 flex-1">
               <h2 className="text-2xl leading-8 font-normal">Queue</h2>
-              <p className="text-xs mt-0.5" style={{ color: "var(--text-secondary)" }}>
-                {total === 0
-                  ? "Nothing queued"
-                  : `${total} ${total === 1 ? "track" : "tracks"}`}
+              <p className="text-xs mt-0.5 flex items-center gap-2" style={{ color: "var(--text-secondary)" }}>
+                <span>
+                  {total === 0
+                    ? "Nothing queued"
+                    : `${total} ${total === 1 ? "track" : "tracks"}`}
+                </span>
+                {isShuffleOrder && (
+                  <span
+                    className="px-1.5 py-0.5 rounded text-[10px] font-medium uppercase tracking-wider"
+                    style={{
+                      backgroundColor: "var(--accent-container)",
+                      color: "var(--on-accent-container)",
+                    }}
+                  >
+                    Shuffled
+                  </span>
+                )}
               </p>
             </div>
 
@@ -573,7 +736,8 @@ export function QueueDrawer() {
         )}
 
         {/* List */}
-        <div className="mt-2 flex-1 overflow-y-auto pr-2 space-y-0.5">
+        <div className="relative mt-2 flex-1 min-h-0 flex flex-col">
+          <div ref={queueScrollRef} className="flex-1 min-h-0 overflow-y-auto no-scrollbar pr-2 space-y-0.5">
           {total === 0 ? (
             <div
               className="h-40 flex items-center justify-center text-sm"
@@ -585,36 +749,78 @@ export function QueueDrawer() {
             <DndContext
               sensors={sensors}
               collisionDetection={closestCenter}
+              onDragStart={handleDragStart}
               onDragEnd={handleDragEnd}
+              onDragCancel={() => setActiveDragId(null)}
             >
-              <SortableContext items={itemIds} strategy={verticalListSortingStrategy}>
-                {hasCurrent && current > 0 && (
-                  <>
-                    {renderSectionLabel("Played")}
-                    {queue.items.slice(0, current).map((t, idx) => renderRow(t, idx))}
-                  </>
-                )}
-
-                {hasCurrent && (
-                  <>
-                    {renderSectionLabel("Now playing", true)}
-                    {renderRow(queue.items[current], current)}
-                  </>
-                )}
-
-                {(hasCurrent ? current + 1 : 0) < total && (
-                  <>
-                    {renderSectionLabel("Next up")}
-                    {queue.items
-                      .slice(hasCurrent ? current + 1 : 0)
-                      .map((t, offset) =>
-                        renderRow(t, (hasCurrent ? current + 1 : 0) + offset)
-                      )}
-                  </>
-                )}
+              <SortableContext items={displayItemIds} strategy={verticalListSortingStrategy}>
+                <div
+                  className="relative w-full"
+                  style={{ height: virtualQueue.totalHeight }}
+                >
+                  {virtualQueue.virtualItems.map((vItem) => {
+                    const entry = virtualEntries[vItem.index];
+                    if (!entry) return null;
+                    const isRowMenuOpen =
+                      entry.kind === "row" && rowMenuIndex === entry.queueIdx;
+                    return (
+                      <div
+                        key={entry.id}
+                        style={{
+                          position: "absolute",
+                          top: vItem.top,
+                          left: 0,
+                          right: 0,
+                          zIndex: isRowMenuOpen ? 40 : 1,
+                        }}
+                      >
+                        {entry.kind === "header"
+                          ? renderSectionLabel(entry.label)
+                          : renderRow(entry.track, entry.queueIdx, entry.displayPos)}
+                      </div>
+                    );
+                  })}
+                </div>
               </SortableContext>
+              <DragOverlay>
+                {activeDragTrack ? (
+                  <div
+                    className="flex items-center px-2 py-2 rounded-[16px] gap-2.5 shadow-2xl"
+                    style={{
+                      backgroundColor:
+                        "color-mix(in srgb, var(--surface-1) 88%, var(--accent) 12%)",
+                      border: "1px solid var(--outline-strong)",
+                      boxShadow: "var(--shadow-elevated)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    <Icon name="drag" size={16} />
+                    <Artwork
+                      artworkPath={activeDragTrack.artworkPath}
+                      accentColor={activeDragTrack.accentColor}
+                      alt={activeDragTrack.title}
+                      size="sm"
+                      rounded="rounded-[10px]"
+                      className="!w-10 !h-10"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-medium truncate">
+                        {activeDragTrack.title}
+                      </div>
+                      <div
+                        className="text-xs truncate"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        {ArtistNames.format(activeDragTrack.artist, "Local audio")}
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+              </DragOverlay>
             </DndContext>
           )}
+          </div>
+          <AutoHideListScrollbar scrollRef={queueScrollRef} />
         </div>
       </div>
 
@@ -630,7 +836,7 @@ export function QueueDrawer() {
         >
           <form
             onSubmit={handleConfirmSavePlaylist}
-            className="w-full max-w-sm rounded-[24px] p-6 space-y-4 shadow-2xl"
+            className="w-full max-w-sm rounded-[24px] p-6 space-y-4 shadow-2xl dialog-motion-enter"
             style={{
               backgroundColor: "var(--surface-2)",
               border: "1px solid var(--outline)",

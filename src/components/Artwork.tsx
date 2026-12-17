@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { resolveArtworkUrl } from "../api/tauri";
 import { Icon } from "./Icon";
 
@@ -6,8 +7,10 @@ interface ArtworkProps {
   accentColor?: string | null;
   alt: string;
   size?: "xs" | "sm" | "md" | "lg" | "xl" | "full";
+  active?: boolean;
   rounded?: string;
   className?: string;
+  style?: CSSProperties;
 }
 
 const SIZE_CLASSES: Record<NonNullable<ArtworkProps["size"]>, string> = {
@@ -19,25 +22,41 @@ const SIZE_CLASSES: Record<NonNullable<ArtworkProps["size"]>, string> = {
   full: "w-full h-full",
 };
 
+/** Default corner radius matching `Artwork.kt`'s `size / 4`. */
+const DEFAULT_RADIUS: Record<NonNullable<ArtworkProps["size"]>, string> = {
+  xs: "9px",
+  sm: "11px",
+  md: "14px",
+  lg: "36px",
+  xl: "56px",
+  full: "16px",
+};
+
 export function Artwork({
   artworkPath,
   accentColor,
   alt,
   size = "md",
-  rounded = "rounded-xl",
+  active = false,
+  rounded,
   className = "",
+  style,
 }: ArtworkProps) {
   const url = resolveArtworkUrl(artworkPath);
-  const color = accentColor || "#7c6af6";
+  const placeholderBg = active
+    ? "rgba(var(--accent-rgb), 0.18)"
+    : accentColor
+      ? `radial-gradient(circle at 25% 25%, ${accentColor}44, transparent 70%), linear-gradient(135deg, ${accentColor}26, var(--surface-2))`
+      : "var(--surface-2)";
 
   return (
     <div
-      className={`relative overflow-hidden shrink-0 flex items-center justify-center ${SIZE_CLASSES[size]} ${rounded} ${className}`}
+      className={`relative overflow-hidden shrink-0 flex items-center justify-center ${SIZE_CLASSES[size]} ${rounded ?? ""} ${className}`}
       style={{
-        background: url
-          ? "var(--surface-3)"
-          : `radial-gradient(circle at 25% 25%, ${color}55, transparent 70%), linear-gradient(135deg, ${color}33, var(--surface-3))`,
+        borderRadius: rounded ? undefined : DEFAULT_RADIUS[size],
+        background: url ? "var(--surface-3)" : placeholderBg,
         border: "1px solid var(--outline)",
+        ...style,
       }}
     >
       {url ? (
@@ -52,8 +71,9 @@ export function Artwork({
         <Icon
           name="music"
           size={size === "xs" ? 16 : size === "sm" ? 20 : size === "md" ? 24 : 44}
-          className="opacity-70"
-          style={{ color }}
+          style={{
+            color: active ? "var(--accent)" : accentColor || "var(--text-secondary)",
+          }}
         />
       )}
     </div>

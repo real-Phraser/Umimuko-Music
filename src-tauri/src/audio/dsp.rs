@@ -89,44 +89,59 @@ impl EqPreset {
         }
     }
 
-    /// Look up a built-in preset by name (case-insensitive).
-    pub fn from_name(name: &str) -> Option<Self> {
-        let lower = name.trim().to_ascii_lowercase();
-        Self::ALL
-            .iter()
-            .copied()
-            .find(|p| p.name().to_ascii_lowercase() == lower)
-    }
-
-    /// 10-band gains in dB (`-12.0..=12.0`) for this preset.
-    pub fn gains(self) -> [f32; EQ_BAND_COUNT] {
+    /// Stable slug ID matching frontend/IPC preset IDs.
+    pub fn id(self) -> &'static str {
         match self {
-            EqPreset::Flat => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-            EqPreset::BassBoost => [6.5, 5.5, 4.0, 2.0, 0.5, 0.0, 0.0, 0.0, 0.5, 1.0],
-            EqPreset::Rock => [4.5, 3.5, 1.5, -0.5, -1.5, 0.5, 2.5, 4.0, 4.5, 4.5],
-            EqPreset::Pop => [-1.5, 1.0, 3.5, 4.5, 3.0, 0.5, -1.0, -1.0, 1.5, 2.5],
-            EqPreset::Jazz => [3.0, 2.0, 1.0, 2.0, -1.5, -1.5, 0.0, 1.5, 2.5, 3.0],
-            EqPreset::Classical => [4.0, 3.0, 2.0, 1.0, -1.0, -1.0, 0.0, 2.0, 3.0, 3.5],
-            EqPreset::Vocal => [-2.5, -1.5, 0.5, 2.5, 4.5, 4.5, 3.0, 1.0, 0.0, -1.0],
-            EqPreset::Electronic => [5.0, 4.0, 1.5, -0.5, -1.5, 1.5, 1.0, 2.5, 4.0, 5.0],
-            EqPreset::Acoustic => [4.0, 3.0, 1.5, 0.5, 1.5, 1.5, 2.5, 3.0, 2.5, 1.5],
-            EqPreset::Club => [0.0, 0.0, 3.0, 4.5, 4.5, 4.5, 3.0, 1.0, 0.0, 0.0],
+            EqPreset::Flat => "flat",
+            EqPreset::BassBoost => "bass-boost",
+            EqPreset::Rock => "rock",
+            EqPreset::Pop => "pop",
+            EqPreset::Jazz => "jazz",
+            EqPreset::Classical => "classical",
+            EqPreset::Vocal => "vocal",
+            EqPreset::Electronic => "electronic",
+            EqPreset::Acoustic => "acoustic",
+            EqPreset::Club => "club",
         }
     }
 
-    /// Recommended preamp gain in dB (`-15.0..=15.0`) to prevent clipping.
+    /// Look up a built-in preset by name or id (case-insensitive).
+    pub fn from_name(name: &str) -> Option<Self> {
+        let lower = name.trim().to_ascii_lowercase();
+        Self::ALL.iter().copied().find(|p| {
+            p.name().to_ascii_lowercase() == lower || p.id() == lower
+        })
+    }
+
+    /// 10-band gains in dB (`-12.0..=12.0`) matching `EqualizerModel.kt`.
+    pub fn gains(self) -> [f32; EQ_BAND_COUNT] {
+        match self {
+            EqPreset::Flat => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            EqPreset::BassBoost => [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            EqPreset::Rock => [4.5, 3.0, -1.0, -2.5, -1.5, 1.5, 3.5, 4.0, 4.5, 4.5],
+            EqPreset::Pop => [-1.5, 1.5, 3.5, 4.0, 3.0, 0.0, -1.5, -1.5, -1.0, -1.0],
+            EqPreset::Jazz => [3.0, 2.0, 1.0, 1.5, -1.5, -1.5, 0.0, 1.5, 2.5, 3.0],
+            EqPreset::Classical => [4.0, 3.0, 2.5, 2.0, -1.5, -1.5, 0.0, 2.0, 3.0, 3.5],
+            EqPreset::Vocal => [-2.0, -1.5, -1.0, 2.0, 4.0, 4.0, 2.5, 1.0, 0.0, -1.0],
+            EqPreset::Electronic => [4.0, 3.5, 1.0, 0.0, -2.0, 1.5, 1.0, 2.5, 4.0, 4.5],
+            EqPreset::Acoustic => [3.5, 2.5, 1.5, 1.0, 1.0, 1.0, 2.0, 3.0, 3.5, 3.0],
+            EqPreset::Club => [0.0, 0.0, 2.0, 3.5, 3.5, 3.5, 2.0, 0.0, 0.0, 0.0],
+        }
+    }
+
+    /// Recommended preamp gain in dB (`-15.0..=15.0`) matching `EqualizerModel.kt`.
     pub fn preamp_db(self) -> f32 {
         match self {
             EqPreset::Flat => 0.0,
-            EqPreset::BassBoost => -3.5,
-            EqPreset::Rock => -2.5,
-            EqPreset::Pop => -2.0,
-            EqPreset::Jazz => -1.5,
-            EqPreset::Classical => -2.0,
-            EqPreset::Vocal => -2.0,
-            EqPreset::Electronic => -3.0,
-            EqPreset::Acoustic => -2.0,
-            EqPreset::Club => -2.5,
+            EqPreset::BassBoost => 1.0,
+            EqPreset::Rock => 0.0,
+            EqPreset::Pop => 0.0,
+            EqPreset::Jazz => 0.0,
+            EqPreset::Classical => 0.0,
+            EqPreset::Vocal => 0.5,
+            EqPreset::Electronic => 1.0,
+            EqPreset::Acoustic => 0.0,
+            EqPreset::Club => 1.0,
         }
     }
 }
@@ -142,7 +157,7 @@ pub struct EqConfig {
 impl Default for EqConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             preamp_db: 0.0,
             band_gains: [0.0; EQ_BAND_COUNT],
         }
@@ -160,7 +175,7 @@ impl EqConfig {
     }
 }
 
-fn unity_coefficients() -> Coefficients<f32> {
+fn unity_coefficients() -> Coefficients<f64> {
     Coefficients {
         a1: 0.0,
         a2: 0.0,
@@ -170,31 +185,32 @@ fn unity_coefficients() -> Coefficients<f32> {
     }
 }
 
-fn peaking_coefficients(sample_rate: u32, freq_hz: f32, gain_db: f32) -> Coefficients<f32> {
-    let clamped_gain = clamp_band_gain_db(gain_db);
-    let nyquist = sample_rate as f32 * 0.5;
-    if sample_rate == 0 || freq_hz >= nyquist {
+fn peaking_coefficients(sample_rate: u32, freq_hz: f32, gain_db: f32) -> Coefficients<f64> {
+    let clamped_gain = clamp_band_gain_db(gain_db) as f64;
+    let nyquist = sample_rate as f64 * 0.5;
+    let freq = freq_hz as f64;
+    if sample_rate == 0 || freq >= nyquist {
         return unity_coefficients();
     }
-    Coefficients::<f32>::from_params(
+    Coefficients::<f64>::from_params(
         Type::PeakingEQ(clamped_gain),
-        (sample_rate as f32).hz(),
-        freq_hz.hz(),
-        EQ_DEFAULT_Q,
+        (sample_rate as f64).hz(),
+        freq.hz(),
+        EQ_DEFAULT_Q as f64,
     )
     .unwrap_or_else(|_| unity_coefficients())
 }
 
-/// 10-band biquad peaking equalizer with preamp stage.
+/// 10-band biquad peaking equalizer with preamp stage (f64 DF2T precision).
 pub struct Equalizer {
     sample_rate: u32,
     channels: usize,
     enabled: bool,
     preamp_db: f32,
-    preamp_linear: f32,
+    preamp_linear: f64,
     band_gains: [f32; EQ_BAND_COUNT],
-    coefficients: [Coefficients<f32>; EQ_BAND_COUNT],
-    filters: Vec<[DirectForm2Transposed<f32>; EQ_BAND_COUNT]>,
+    coefficients: [Coefficients<f64>; EQ_BAND_COUNT],
+    filters: Vec<[DirectForm2Transposed<f64>; EQ_BAND_COUNT]>,
 }
 
 impl Equalizer {
@@ -207,7 +223,7 @@ impl Equalizer {
         Self {
             sample_rate,
             channels,
-            enabled: true,
+            enabled: false,
             preamp_db: 0.0,
             preamp_linear: 1.0,
             band_gains,
@@ -219,16 +235,16 @@ impl Equalizer {
     fn compute_all_coefficients(
         sample_rate: u32,
         gains: &[f32; EQ_BAND_COUNT],
-    ) -> [Coefficients<f32>; EQ_BAND_COUNT] {
+    ) -> [Coefficients<f64>; EQ_BAND_COUNT] {
         std::array::from_fn(|i| peaking_coefficients(sample_rate, EQ_FREQUENCIES[i], gains[i]))
     }
 
     fn build_filter_banks(
         channels: usize,
-        coefficients: &[Coefficients<f32>; EQ_BAND_COUNT],
-    ) -> Vec<[DirectForm2Transposed<f32>; EQ_BAND_COUNT]> {
+        coefficients: &[Coefficients<f64>; EQ_BAND_COUNT],
+    ) -> Vec<[DirectForm2Transposed<f64>; EQ_BAND_COUNT]> {
         (0..channels)
-            .map(|_| std::array::from_fn(|b| DirectForm2Transposed::<f32>::new(coefficients[b])))
+            .map(|_| std::array::from_fn(|b| DirectForm2Transposed::<f64>::new(coefficients[b])))
             .collect()
     }
 
@@ -266,14 +282,14 @@ impl Equalizer {
 
     pub fn set_preamp_db(&mut self, db: f32) {
         self.preamp_db = clamp_preamp_db(db);
-        self.preamp_linear = db_to_linear(self.preamp_db);
+        self.preamp_linear = db_to_linear(self.preamp_db) as f64;
     }
 
     pub fn band_gains(&self) -> &[f32; EQ_BAND_COUNT] {
         &self.band_gains
     }
 
-    pub fn coefficients(&self) -> &[Coefficients<f32>; EQ_BAND_COUNT] {
+    pub fn coefficients(&self) -> &[Coefficients<f64>; EQ_BAND_COUNT] {
         &self.coefficients
     }
 
@@ -329,30 +345,32 @@ impl Equalizer {
         let preamp = self.preamp_linear;
         for frame in samples.chunks_mut(channels) {
             for (ch_idx, sample) in frame.iter_mut().enumerate() {
-                let mut s = *sample * preamp;
+                let mut s = (*sample as f64) * preamp;
                 if let Some(bank) = self.filters.get_mut(ch_idx) {
                     for filter in bank.iter_mut() {
                         s = filter.run(s);
                     }
                 }
-                *sample = s;
+                *sample = s as f32;
             }
         }
     }
 }
 
 /// Crossfade curve shape.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum CrossfadeCurve {
     Linear,
+    #[serde(alias = "equal_power")]
+    #[default]
     EqualPower,
 }
 
-impl Default for CrossfadeCurve {
-    fn default() -> Self {
-        Self::EqualPower
-    }
-}
+pub const MIN_TRACK_DURATION_MS: u64 = 3_000;
+pub const MIN_CROSSFADE_DURATION_MS: u64 = 200;
+pub const TRIGGER_MIN_REMAINING_MS: u64 = 50;
+pub const COMPLETE_REMAINING_MS: u64 = 40;
 
 /// Stateless crossfade math helpers (`0.0..=12.0` seconds).
 pub struct CrossfadeMath;
@@ -362,6 +380,36 @@ impl CrossfadeMath {
     #[inline]
     pub fn clamp_duration_secs(secs: f32) -> f32 {
         secs.clamp(CROSSFADE_MIN_SECS, CROSSFADE_MAX_SECS)
+    }
+
+    /// Evaluate all `CrossfadeMath.kt` trigger guards and return `Some(effective_fade_ms)`
+    /// when a crossfade should start.
+    pub fn should_trigger(
+        duration_ms: u64,
+        position_ms: u64,
+        crossfade_ms: u64,
+        playback_rate: f32,
+        is_repeat_one: bool,
+        has_next: bool,
+    ) -> Option<u64> {
+        if is_repeat_one
+            || !has_next
+            || duration_ms <= MIN_TRACK_DURATION_MS
+            || position_ms == 0
+            || crossfade_ms <= MIN_CROSSFADE_DURATION_MS
+        {
+            return None;
+        }
+        let media_remaining_ms = duration_ms.saturating_sub(position_ms);
+        let rate = f64::from(playback_rate.max(0.5));
+        let wall_remaining_ms = ((media_remaining_ms as f64) / rate) as u64;
+        if wall_remaining_ms < TRIGGER_MIN_REMAINING_MS || wall_remaining_ms > crossfade_ms {
+            return None;
+        }
+        let clamped = crossfade_ms
+            .min(wall_remaining_ms.saturating_sub(COMPLETE_REMAINING_MS))
+            .max(MIN_CROSSFADE_DURATION_MS);
+        Some(clamped)
     }
 
     /// Compute `(outgoing_gain, incoming_gain)` for normalized `progress` in `0.0..=1.0`.
@@ -483,6 +531,10 @@ mod tests {
     #[test]
     fn test_equalizer_preamp_and_bypass() {
         let mut eq = Equalizer::new(44100, 2);
+        assert!(!eq.is_enabled());
+        assert!(!EqConfig::default().enabled);
+
+        eq.set_enabled(true);
         eq.set_preamp_db(6.0);
         let mut buf = [0.25_f32, -0.25_f32, 0.5_f32, -0.5_f32];
         let expected_scale = db_to_linear(6.0);
@@ -494,6 +546,38 @@ mod tests {
         let mut raw = [0.1, 0.2, 0.3, 0.4];
         eq.process_interleaved(&mut raw);
         assert_eq!(raw, [0.1, 0.2, 0.3, 0.4]);
+    }
+
+    #[test]
+    fn test_f64_biquad_60hz_stability_across_sample_rates() {
+        for sr in [44100_u32, 48000, 192000] {
+            let mut eq = Equalizer::new(sr, 2);
+            eq.set_enabled(true);
+            eq.set_band_gain(0, 12.0);
+            let mut buf = vec![0.15_f32; 2048];
+            eq.process_interleaved(&mut buf);
+            assert!(
+                buf.iter().all(|s| s.is_finite() && s.abs() < 2.0),
+                "unstable at {sr} Hz"
+            );
+        }
+    }
+
+    #[test]
+    fn test_crossfade_should_trigger_guards() {
+        // Repeat One blocked
+        assert_eq!(CrossfadeMath::should_trigger(180_000, 178_000, 3_000, 1.0, true, true), None);
+        // No next track blocked
+        assert_eq!(CrossfadeMath::should_trigger(180_000, 178_000, 3_000, 1.0, false, false), None);
+        // Short track blocked
+        assert_eq!(CrossfadeMath::should_trigger(2_500, 1_000, 3_000, 1.0, false, true), None);
+        // Position 0 blocked
+        assert_eq!(CrossfadeMath::should_trigger(180_000, 0, 3_000, 1.0, false, true), None);
+        // Valid trigger at 1.0x
+        assert_eq!(CrossfadeMath::should_trigger(180_000, 177_500, 3_000, 1.0, false, true), Some(2460));
+        // 2.0x playback rate halves wall remaining (10_000ms media -> 5_000ms wall)
+        assert_eq!(CrossfadeMath::should_trigger(180_000, 170_000, 3_000, 2.0, false, true), None);
+        assert_eq!(CrossfadeMath::should_trigger(180_000, 175_000, 3_000, 2.0, false, true), Some(2460));
     }
 
     #[test]
@@ -517,5 +601,64 @@ mod tests {
         let (mid_out, mid_in) = CrossfadeMath::gains(CrossfadeCurve::EqualPower, 0.5);
         assert!((mid_out - FRAC_1_SQRT_2).abs() < 1e-5);
         assert!((mid_in - FRAC_1_SQRT_2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn test_eq_preset_from_name_case_insensitive_and_unknown() {
+        assert_eq!(EqPreset::from_name("bass boost"), Some(EqPreset::BassBoost));
+        assert_eq!(EqPreset::from_name("ROCK"), Some(EqPreset::Rock));
+        assert_eq!(EqPreset::from_name("nonexistent"), None);
+    }
+
+    #[test]
+    fn test_eq_band_gain_and_preamp_clamping() {
+        assert_eq!(clamp_band_gain_db(25.0), 12.0);
+        assert_eq!(clamp_band_gain_db(-25.0), -12.0);
+        assert_eq!(clamp_preamp_db(20.0), 15.0);
+        assert_eq!(clamp_preamp_db(-20.0), -15.0);
+    }
+
+    #[test]
+    fn test_eq_preset_band_arrays_have_exact_length() {
+        for preset in EqPreset::ALL {
+            assert_eq!(preset.gains().len(), EQ_BAND_COUNT);
+            assert!(!preset.name().is_empty());
+        }
+    }
+
+    #[test]
+    fn test_crossfade_should_trigger_disabled_or_short_crossfade_blocked() {
+        assert_eq!(CrossfadeMath::should_trigger(180_000, 179_000, 200, 1.0, false, true), None);
+        assert_eq!(CrossfadeMath::should_trigger(180_000, 179_000, 0, 1.0, false, true), None);
+        assert_eq!(CrossfadeMath::should_trigger(180_000, 179_970, 3_000, 1.0, false, true), None);
+    }
+
+    #[test]
+    fn test_equalizer_sample_rate_switch_and_reset() {
+        let mut eq = Equalizer::new(44100, 2);
+        eq.set_enabled(true);
+        eq.set_band_gain(2, 6.0);
+        let mut buf = vec![0.3_f32; 256];
+        eq.process_interleaved(&mut buf);
+        eq.set_format(48000, 2);
+        assert_eq!(eq.sample_rate(), 48000);
+        let mut silence = vec![0.0_f32; 64];
+        eq.process_interleaved(&mut silence);
+        assert!(silence.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn test_equalizer_apply_config_and_impulse_stability() {
+        let mut eq = Equalizer::new(48000, 2);
+        eq.apply_config(&EqConfig {
+            enabled: true,
+            preamp_db: -3.0,
+            band_gains: [12.0, -12.0, 6.0, -6.0, 3.0, -3.0, 0.0, 4.0, -4.0, 8.0],
+        });
+        let mut impulse = vec![0.0_f32; 1024];
+        impulse[0] = 1.0;
+        impulse[1] = 1.0;
+        eq.process_interleaved(&mut impulse);
+        assert!(impulse.iter().all(|s| s.is_finite() && s.abs() < 4.0));
     }
 }

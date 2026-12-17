@@ -1,3 +1,5 @@
+import { listen } from "@tauri-apps/api/event";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import appIconUrl from "./assets/branding/app-icon.png";
@@ -24,17 +26,20 @@ import {
 import { usePlayerStore } from "./store/usePlayerStore";
 import {
   SHORTCUT_ACTIONS,
+  isMacPlatform,
   matchesKeyCombination,
   useSettingsStore,
 } from "./store/useSettingsStore";
 import { ThemeProvider } from "./theme/ThemeProvider";
 import type { ShortcutAction } from "./types/ipc";
+import { introState } from "./utils/introState";
 import { MiniPlayer } from "./windows/MiniPlayer";
 
 interface NavSnapshot {
   activeNav: NavSection;
   libraryTab: LibraryTab;
   selectedPlaylistId: string | null;
+  selectedAlbumId: string | null;
   searchQuery: string;
 }
 
@@ -46,13 +51,17 @@ function MainWindow() {
   const activeNav = useLibraryStore((s) => s.activeNav);
   const libraryTab = useLibraryStore((s) => s.libraryTab);
   const selectedPlaylistId = useLibraryStore((s) => s.selectedPlaylistId);
+  const selectedAlbumId = useLibraryStore((s) => s.selectedAlbumId);
   const searchQuery = useLibraryStore((s) => s.searchQuery);
 
   const setActiveNav = useLibraryStore((s) => s.setActiveNav);
   const setLibraryTab = useLibraryStore((s) => s.setLibraryTab);
   const setSelectedPlaylistId = useLibraryStore((s) => s.setSelectedPlaylistId);
+  const setSelectedAlbumId = useLibraryStore((s) => s.setSelectedAlbumId);
   const setSearchQuery = useLibraryStore((s) => s.setSearchQuery);
   const openDialog = useLibraryStore((s) => s.openDialog);
+  const scanFolders = useLibraryStore((s) => s.scanFolders);
+  const addFolder = useSettingsStore((s) => s.addFolder);
 
   const shortcutBindings = useSettingsStore((s) => s.shortcutBindings);
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
@@ -64,7 +73,15 @@ function MainWindow() {
   const setFullPlayerOpen = usePlayerStore((s) => s.setFullPlayerOpen);
   const setFullPlayerTab = usePlayerStore((s) => s.setFullPlayerTab);
 
-  const [showIntro, setShowIntro] = useState(() => getStartupIntroEnabled());
+  const [showIntro, setShowIntro] = useState(() => {
+    const enabled = getStartupIntroEnabled();
+    introState.setActive(enabled);
+    return enabled;
+  });
+
+  useEffect(() => {
+    introState.setActive(showIntro);
+  }, [showIntro]);
 
   // Track navigation history matching LibraryPanel.kt's history stack
   const [history, setHistory] = useState<NavSnapshot[]>([]);
@@ -72,6 +89,7 @@ function MainWindow() {
     activeNav,
     libraryTab,
     selectedPlaylistId,
+    selectedAlbumId,
     searchQuery,
   });
   const goingBackRef = useRef(false);
@@ -81,7 +99,8 @@ function MainWindow() {
     const sameRoute =
       prev.activeNav === activeNav &&
       prev.libraryTab === libraryTab &&
-      prev.selectedPlaylistId === selectedPlaylistId;
+      prev.selectedPlaylistId === selectedPlaylistId &&
+      prev.selectedAlbumId === selectedAlbumId;
     if (!sameRoute) {
       if (!goingBackRef.current) {
         setHistory((h) => [...h.slice(-24), prev]);
@@ -92,9 +111,10 @@ function MainWindow() {
       activeNav,
       libraryTab,
       selectedPlaylistId,
+      selectedAlbumId,
       searchQuery,
     };
-  }, [activeNav, libraryTab, selectedPlaylistId, searchQuery]);
+  }, [activeNav, libraryTab, selectedPlaylistId, selectedAlbumId, searchQuery]);
 
   const handleGoBack = useCallback(() => {
     if (history.length > 0) {
@@ -104,7 +124,12 @@ function MainWindow() {
       setActiveNav(target.activeNav);
       setLibraryTab(target.libraryTab);
       setSelectedPlaylistId(target.selectedPlaylistId);
+      setSelectedAlbumId(target.selectedAlbumId);
       setSearchQuery(target.searchQuery);
+      return;
+    }
+    if (selectedAlbumId) {
+      setSelectedAlbumId(null);
       return;
     }
     if (selectedPlaylistId) {
@@ -116,11 +141,13 @@ function MainWindow() {
     }
   }, [
     history,
+    selectedAlbumId,
     selectedPlaylistId,
     activeNav,
     setActiveNav,
     setLibraryTab,
     setSelectedPlaylistId,
+    setSelectedAlbumId,
     setSearchQuery,
   ]);
 
@@ -128,6 +155,7 @@ function MainWindow() {
     setActiveNav(item.nav);
     if (item.tab) setLibraryTab(item.tab);
     setSelectedPlaylistId(null);
+    setSelectedAlbumId(null);
     setSearchQuery("");
   };
 
@@ -136,6 +164,8 @@ function MainWindow() {
     void initSettings();
     let unlistenPlayer: (() => void) | undefined;
     let unlistenLibrary: (() => void) | undefined;
+    let unlistenMenuSettings: (() => void) | undefined;
+    let unlistenMenuFolder: (() => void) | undefined;
 
     void initPlayer().then((fn) => {
       if (cancelled) fn();
@@ -146,12 +176,37 @@ function MainWindow() {
       else unlistenLibrary = fn;
     });
 
+    if (isTauriRuntime()) {
+      void listen("menu:open-settings", () => {
+        openDialog("settings");
+      }).then((fn) => {
+        if (cancelled) fn();
+        else unlistenMenuSettings = fn;
+      });
+      void listen("menu:add-folder", async () => {
+        try {
+          const selected = await openFileDialog({ directory: true, multiple: false });
+          if (typeof selected === "string" && selected.trim()) {
+            await addFolder(selected);
+            await scanFolders([selected]);
+          }
+        } catch {
+          // ignore cancelled dialog
+        }
+      }).then((fn) => {
+        if (cancelled) fn();
+        else unlistenMenuFolder = fn;
+      });
+    }
+
     return () => {
       cancelled = true;
       unlistenPlayer?.();
       unlistenLibrary?.();
+      unlistenMenuSettings?.();
+      unlistenMenuFolder?.();
     };
-  }, [initPlayer, initLibrary, initSettings]);
+  }, [initPlayer, initLibrary, initSettings, openDialog, addFolder, scanFolders]);
 
   // Global keyboard shortcuts (ignored when typing in inputs)
   useEffect(() => {
@@ -217,30 +272,67 @@ function MainWindow() {
       }
     };
 
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
+    const consumedKeyDownCodes = new Set<string>();
+    const macOs = isMacPlatform();
+    const macSystemCodes = new Set([
+      "KeyQ",
+      "KeyW",
+      "KeyH",
+      "KeyM",
+      "KeyC",
+      "KeyV",
+      "KeyX",
+      "KeyA",
+      "KeyZ",
+      "Comma",
+    ]);
+
+    const isTextInputFocused = (target: HTMLElement | null): boolean =>
+      Boolean(
         target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable)
+      );
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (macOs && e.metaKey && !e.ctrlKey && !e.altKey && macSystemCodes.has(e.code)) {
         return;
       }
 
+      const textInputActive = isTextInputFocused(e.target as HTMLElement | null);
+
       for (const action of SHORTCUT_ACTIONS) {
         const combo = shortcutBindings[action];
-        if (combo && matchesKeyCombination(e, combo)) {
-          e.preventDefault();
-          executeShortcutAction(action);
+        if (!combo || !matchesKeyCombination(e, combo)) continue;
+
+        const hasModifiers = Boolean(combo.ctrl || combo.meta || combo.alt || combo.shift);
+        if (textInputActive && !hasModifiers) {
           return;
         }
+
+        e.preventDefault();
+        e.stopPropagation();
+        consumedKeyDownCodes.add(e.code);
+        executeShortcutAction(action);
+        return;
       }
     };
 
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (consumedKeyDownCodes.delete(e.code)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    window.addEventListener("keyup", onKeyUp, { capture: true });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, { capture: true });
+      window.removeEventListener("keyup", onKeyUp, { capture: true });
+    };
   }, [
     shortcutBindings,
     togglePlayPause,

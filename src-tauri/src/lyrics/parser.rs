@@ -46,6 +46,14 @@ pub struct SpicyLyrics {
     pub source: String,
     pub lines: Vec<LyricsLine>,
     pub raw: String,
+    #[serde(default)]
+    pub start_time_ms: Option<i64>,
+    #[serde(default)]
+    pub end_time_ms: Option<i64>,
+    #[serde(default)]
+    pub song_writers: Vec<String>,
+    #[serde(default)]
+    pub uploader_name: Option<String>,
 }
 
 pub struct SpicyLyricsParser;
@@ -116,6 +124,31 @@ impl SpicyLyricsParser {
             _ => LyricsKind::Static,
         };
 
+        let body_start_ms = seconds_to_ms(body.get("StartTime"));
+        let body_end_ms = seconds_to_ms(body.get("EndTime"));
+        let song_writers: Vec<String> = body
+            .get("SongWriters")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let uploader_name = body
+            .get("UploadAttribution")
+            .and_then(|v| v.as_object())
+            .and_then(|ua| ua.get("Uploader"))
+            .and_then(|v| v.as_object())
+            .and_then(|u| u.get("username").or_else(|| u.get("Username")))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+
         let raw_content = body.get("Content").and_then(|v| v.as_array())?;
         let mut parsed_lines: Vec<LyricsLine> = Vec::new();
         for item in raw_content {
@@ -134,11 +167,26 @@ impl SpicyLyricsParser {
             parsed_lines.sort_by_key(|l| l.start_ms.unwrap_or(0));
         }
 
+        let start_time_ms = if kind == LyricsKind::Static {
+            body_start_ms
+        } else {
+            body_start_ms.or_else(|| parsed_lines.first().and_then(|l| l.start_ms))
+        };
+        let end_time_ms = if kind == LyricsKind::Static {
+            body_end_ms
+        } else {
+            body_end_ms.or_else(|| parsed_lines.iter().filter_map(|l| l.end_ms).max())
+        };
+
         Some(SpicyLyrics {
             kind,
             source,
             lines: parsed_lines,
             raw: json.to_string(),
+            start_time_ms,
+            end_time_ms,
+            song_writers,
+            uploader_name,
         })
     }
 
@@ -173,10 +221,11 @@ impl SpicyLyricsParser {
                                     }
                                 }
                                 b"agent" => {
-                                    if val.contains("v2") {
-                                        p.alignment = Some("right".to_string());
-                                    } else if val.contains("v1") {
+                                    let trimmed = val.trim();
+                                    if trimmed.eq_ignore_ascii_case("v1") {
                                         p.alignment = Some("left".to_string());
+                                    } else if !trimmed.is_empty() {
+                                        p.alignment = Some("right".to_string());
                                     }
                                 }
                                 _ => {}
@@ -203,8 +252,25 @@ impl SpicyLyricsParser {
                         let text = e.unescape().map(|s| s.to_string()).unwrap_or_default();
                         if !text.is_empty() {
                             if let Some(top) = span_stack.last_mut() {
+                                if top.role.as_deref() == Some("x-bg")
+                                    && text.chars().any(|c| c.is_whitespace())
+                                    && !p.background_words.is_empty()
+                                {
+                                    if let Some(last_bg) = p.background_words.last_mut() {
+                                        if !last_bg.text.ends_with(' ') {
+                                            last_bg.text.push(' ');
+                                        }
+                                    }
+                                }
                                 top.text.push_str(&text);
                             } else {
+                                if text.chars().any(|c| c.is_whitespace()) && !p.words.is_empty() {
+                                    if let Some(last_word) = p.words.last_mut() {
+                                        if !last_word.text.ends_with(' ') {
+                                            last_word.text.push(' ');
+                                        }
+                                    }
+                                }
                                 p.plain_text.push_str(&text);
                             }
                         }
@@ -267,8 +333,16 @@ impl SpicyLyricsParser {
                             }
                         }
                     } else if local == b"p" {
-                        if let Some(p) = current_p.take() {
+                        if let Some(mut p) = current_p.take() {
                             span_stack.clear();
+                            if let Some(last) = p.words.last_mut() {
+                                let trimmed = last.text.trim_end().to_string();
+                                last.text = trimmed;
+                            }
+                            if let Some(last_bg) = p.background_words.last_mut() {
+                                let trimmed = last_bg.text.trim_end().to_string();
+                                last_bg.text = trimmed;
+                            }
                             let text = if !p.words.is_empty() {
                                 p.words.iter().map(|w| w.text.as_str()).collect::<String>()
                             } else {
@@ -304,16 +378,31 @@ impl SpicyLyricsParser {
             LyricsKind::Static
         };
 
+        let start_time_ms = lines.first().and_then(|l| l.start_ms);
+        let end_time_ms = lines.iter().filter_map(|l| l.end_ms).max();
+
         Ok(SpicyLyrics {
             kind,
             source: source.to_string(),
             lines,
             raw: xml.to_string(),
+            start_time_ms,
+            end_time_ms,
+            song_writers: Vec::new(),
+            uploader_name: None,
         })
     }
 
-    /// Parses standard (`[mm:ss.xx]`) and enhanced (`<mm:ss.xx>`) LRC lyrics.
+    /// Parses standard (`[mm:ss.xx]`) and enhanced (`<mm:ss.xx>`) LRC lyrics with `[offset:+/-ms]`.
     pub fn parse_lrc(lrc: &str, source: &str) -> SpicyLyrics {
+        let mut offset_ms: i64 = 0;
+        for raw_line in lrc.lines() {
+            if let Some(parsed_off) = parse_lrc_offset_ms(raw_line) {
+                offset_ms = parsed_off;
+                break;
+            }
+        }
+
         let mut parsed_lines: Vec<LyricsLine> = Vec::new();
         let mut has_words = false;
 
@@ -331,7 +420,7 @@ impl SpicyLyricsParser {
                 };
                 let tag = &rest[1..close_idx];
                 if let Some(ms) = parse_timestamp_ms(tag) {
-                    timestamps.push(ms);
+                    timestamps.push((ms + offset_ms).max(0));
                     rest = &rest[close_idx + 1..];
                 } else {
                     // Metadata tag like [ar:Artist] or [ti:Title]
@@ -346,7 +435,7 @@ impl SpicyLyricsParser {
             }
 
             let content = rest.trim();
-            let (plain_text, words) = parse_enhanced_lrc_words(content);
+            let (plain_text, words) = parse_enhanced_lrc_words(content, offset_ms);
             if !words.is_empty() {
                 has_words = true;
             }
@@ -391,11 +480,18 @@ impl SpicyLyricsParser {
             LyricsKind::Static
         };
 
+        let start_time_ms = parsed_lines.first().and_then(|l| l.start_ms);
+        let end_time_ms = parsed_lines.iter().filter_map(|l| l.end_ms).max();
+
         SpicyLyrics {
             kind,
             source: source.to_string(),
             lines: parsed_lines,
             raw: lrc.to_string(),
+            start_time_ms,
+            end_time_ms,
+            song_writers: Vec::new(),
+            uploader_name: None,
         }
     }
 
@@ -422,6 +518,10 @@ impl SpicyLyricsParser {
             source: source.to_string(),
             lines,
             raw: text.to_string(),
+            start_time_ms: None,
+            end_time_ms: None,
+            song_writers: Vec::new(),
+            uploader_name: None,
         }
     }
 }
@@ -465,7 +565,20 @@ fn has_lrc_timestamps(text: &str) -> bool {
     })
 }
 
-fn parse_enhanced_lrc_words(content: &str) -> (String, Vec<LyricsWord>) {
+fn parse_lrc_offset_ms(line: &str) -> Option<i64> {
+    let trimmed = line.trim();
+    let open = trimmed.find('[')?;
+    let close = trimmed[open + 1..].find(']')?;
+    let tag = &trimmed[open + 1..open + 1 + close];
+    let (k, v) = tag.split_once(':')?;
+    if k.trim().eq_ignore_ascii_case("offset") {
+        v.trim().parse::<i64>().ok()
+    } else {
+        None
+    }
+}
+
+fn parse_enhanced_lrc_words(content: &str, offset_ms: i64) -> (String, Vec<LyricsWord>) {
     if !content.contains('<') || !content.contains('>') {
         return (content.to_string(), Vec::new());
     }
@@ -488,7 +601,8 @@ fn parse_enhanced_lrc_words(content: &str) -> (String, Vec<LyricsWord>) {
             break;
         };
         let tag = &after_open[..close];
-        if let Some(ms) = parse_timestamp_ms(tag) {
+        if let Some(raw_ms) = parse_timestamp_ms(tag) {
+            let ms = (raw_ms + offset_ms).max(0);
             if let Some(prev) = words.last_mut() {
                 prev.end_ms = ms;
             }
@@ -929,5 +1043,74 @@ mod tests {
         assert_eq!(parsed_static.kind, LyricsKind::Static);
         assert_eq!(parsed_static.lines[0].start_ms, None);
         assert_eq!(parsed_static.lines[1].text, "Line B");
+    }
+
+    #[test]
+    fn test_lrc_offset_and_ttml_inter_span_whitespace_and_agent_and_spicy_credits() {
+        let lrc = "[offset:+500]\n[00:01.00]<00:01.00>Hi <00:01.50>there\n[00:03.00]Next";
+        let parsed_lrc = SpicyLyricsParser::parse_lrc(lrc, "LRC");
+        assert_eq!(parsed_lrc.lines[0].start_ms, Some(1500));
+        assert_eq!(parsed_lrc.lines[0].words[0].start_ms, 1500);
+        assert_eq!(parsed_lrc.lines[0].words[1].start_ms, 2000);
+        assert_eq!(parsed_lrc.lines[1].start_ms, Some(3500));
+
+        let ttml = r#"
+        <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+          <body>
+            <div>
+              <p begin="00:00:02.000" end="00:00:05.000" ttm:agent="v3">
+                <span begin="00:00:02.000" end="00:00:02.500">Good</span> <span begin="00:00:02.500" end="00:00:03.000">day</span>
+                <span ttm:role="x-bg"><span begin="00:00:03.100" end="00:00:03.500">oh</span> <span begin="00:00:03.500" end="00:00:04.000">yeah</span></span>
+              </p>
+            </div>
+          </body>
+        </tt>
+        "#;
+        let parsed_ttml = SpicyLyricsParser::parse_ttml(ttml, "TTML").unwrap();
+        let line = &parsed_ttml.lines[0];
+        assert_eq!(line.alignment.as_deref(), Some("right"));
+        assert_eq!(line.words[0].text, "Good ");
+        assert_eq!(line.words[1].text, "day");
+        assert_eq!(line.text, "Good day");
+        assert_eq!(line.background_words.len(), 2);
+        assert_eq!(line.background_words[0].text, "oh ");
+        assert_eq!(line.background_words[1].text, "yeah");
+
+        let json = r#"{
+            "source": "SpicyLyrics",
+            "Body": {
+                "Type": "Line",
+                "StartTime": 1.2,
+                "EndTime": 9.8,
+                "SongWriters": ["Alice", "Bob"],
+                "UploadAttribution": { "Uploader": { "username": "umimuko_fan" } },
+                "Content": [
+                    { "StartTime": 1.2, "EndTime": 4.0, "Text": "Sing" }
+                ]
+            }
+        }"#;
+        let parsed_json = SpicyLyricsParser::parse_spicy_json(json, "SpicyLyrics").unwrap();
+        assert_eq!(parsed_json.start_time_ms, Some(1200));
+        assert_eq!(parsed_json.end_time_ms, Some(9800));
+        assert_eq!(parsed_json.song_writers, vec!["Alice", "Bob"]);
+        assert_eq!(parsed_json.uploader_name.as_deref(), Some("umimuko_fan"));
+    }
+
+    #[test]
+    fn test_lrc_negative_offset_clamps_to_zero_and_multi_timestamp_expands() {
+        let lrc = "[offset:-5000]\n[00:02.00][00:10.00] Chorus line\n";
+        let parsed = SpicyLyricsParser::parse_lrc(lrc, "LRC");
+        assert_eq!(parsed.lines.len(), 2);
+        assert_eq!(parsed.lines[0].start_ms, Some(0));
+        assert_eq!(parsed.lines[1].start_ms, Some(5000));
+        assert_eq!(parsed.lines[0].text, "Chorus line");
+    }
+
+    #[test]
+    fn test_parse_auto_handles_empty_and_plain_text() {
+        assert!(SpicyLyricsParser::parse_auto("   \n  ", "test").lines.is_empty());
+        let plain = SpicyLyricsParser::parse_auto("Line one\nLine two", "embedded");
+        assert_eq!(plain.kind, LyricsKind::Static);
+        assert_eq!(plain.lines.len(), 2);
     }
 }

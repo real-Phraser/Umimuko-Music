@@ -133,6 +133,12 @@ impl MediaSession {
             .map_err(|e| MediaSessionError::Update(format!("{e:?}")))
     }
 
+    /// Clear metadata and set playback state to Stopped when nothing is playing.
+    pub fn clear(&mut self) -> Result<(), MediaSessionError> {
+        let _ = self.set_metadata(None, None, None, None, None);
+        self.set_playback(PlaybackStatus::Stopped, None)
+    }
+
     /// Detach OS media controls.
     pub fn detach(&mut self) -> Result<(), MediaSessionError> {
         self.controls

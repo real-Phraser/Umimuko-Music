@@ -165,9 +165,16 @@ export function SleepTimerDialog() {
   const activeDialog = useLibraryStore((s) => s.activeDialog);
   const openDialog = useLibraryStore((s) => s.openDialog);
   const remainingMs = usePlayerStore((s) => s.playback.sleepTimerRemainingMs);
-  const currentTrack = usePlayerStore((s) => s.playback.currentTrack);
-  const positionMs = usePlayerStore((s) => s.playback.positionMs);
+  const trackRemainingMins = usePlayerStore((s) => {
+    if (activeDialog !== "sleepTimer") return 5;
+    const ct = s.playback.currentTrack;
+    const pos = s.playback.positionMs;
+    return ct && ct.durationMs > pos
+      ? Math.max(1, Math.ceil((ct.durationMs - pos) / 60_000))
+      : 5;
+  });
   const setSleepTimer = usePlayerStore((s) => s.setSleepTimer);
+  const extendSleepTimer = usePlayerStore((s) => s.extendSleepTimer);
 
   const [selectedPreset, setSelectedPreset] = useState<number | null>(30);
   const [isEndOfTrack, setIsEndOfTrack] = useState(false);
@@ -183,16 +190,15 @@ export function SleepTimerDialog() {
   if (activeDialog !== "sleepTimer") return null;
 
   const isActive = remainingMs !== null && remainingMs > 0;
-  const trackRemainingMins =
-    currentTrack && currentTrack.durationMs > positionMs
-      ? Math.max(1, Math.ceil((currentTrack.durationMs - positionMs) / 60_000))
-      : 5;
   const activeMinutes = isEndOfTrack
     ? trackRemainingMins
     : (selectedPreset ?? customMinutes);
 
   const handleStart = async () => {
-    await setSleepTimer(activeMinutes);
+    await setSleepTimer(isEndOfTrack ? null : activeMinutes, {
+      endOfTrack: isEndOfTrack,
+      fadeout: fadeoutEnabled,
+    });
     openDialog(null);
   };
 
@@ -240,7 +246,7 @@ export function SleepTimerDialog() {
           <div className="w-full flex items-center gap-2">
             <button
               type="button"
-              onClick={() => void setSleepTimer(Math.ceil(remainingMs / 60_000) + 5)}
+              onClick={() => void extendSleepTimer(5)}
               className="flex-1 h-10 rounded-[12px] text-xs font-medium cursor-pointer transition-opacity hover:opacity-90"
               style={{
                 backgroundColor: "var(--accent-container)",
@@ -251,7 +257,7 @@ export function SleepTimerDialog() {
             </button>
             <button
               type="button"
-              onClick={() => void setSleepTimer(Math.ceil(remainingMs / 60_000) + 15)}
+              onClick={() => void extendSleepTimer(15)}
               className="flex-1 h-10 rounded-[12px] text-xs font-medium cursor-pointer transition-opacity hover:opacity-90"
               style={{
                 backgroundColor: "var(--accent-container)",

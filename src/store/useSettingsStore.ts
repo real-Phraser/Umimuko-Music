@@ -1,6 +1,8 @@
-import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
-import { api, BUILT_IN_EQ_PRESETS, DEFAULT_APP_SETTINGS, isTauriRuntime } from "../api/tauri";
+import { api, BUILT_IN_EQ_PRESETS, DEFAULT_APP_SETTINGS } from "../api/tauri";
+import { setStartupIntroEnabled } from "../components/StartupIntro";
+import { setStoredThemePresetId } from "../theme/ThemeProvider";
+import { useLibraryStore } from "./useLibraryStore";
 import type {
   AppSettings,
   CrossfadeConfig,
@@ -217,6 +219,7 @@ interface SettingsStore {
   updateEqualizer: (config: EqualizerConfig) => Promise<void>;
   applyEqPreset: (preset: EqualizerPreset) => Promise<void>;
   saveEqPreset: (name: string) => Promise<void>;
+  deleteEqPreset: (id: string) => Promise<void>;
   updateCrossfade: (config: CrossfadeConfig) => Promise<void>;
   setPlaybackRate: (rate: number) => Promise<void>;
   setShortcutBinding: (action: ShortcutAction, combo: KeyCombination) => ShortcutAction | null;
@@ -232,14 +235,54 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   loaded: false,
 
   init: async () => {
-    const shortcutBindings = loadShortcutBindings();
-    set({ shortcutBindings });
+    const localBindings = loadShortcutBindings();
+    set({ shortcutBindings: localBindings });
     try {
       const [settings, eqPresets] = await Promise.all([
         api.getSettings(),
         api.getEqPresets(),
       ]);
-      set({ settings, eqPresets, loaded: true });
+      const playbackRate =
+        typeof settings.playbackRate === "number"
+          ? clampPlaybackRate(settings.playbackRate)
+          : get().playbackRate;
+
+      let shortcutBindings = localBindings;
+      if (settings.shortcutBindings && typeof settings.shortcutBindings === "object") {
+        const parsed = settings.shortcutBindings as Record<string, unknown>;
+        const hasAllKeys = SHORTCUT_ACTIONS.every(
+          (action) =>
+            Object.prototype.hasOwnProperty.call(parsed, action) &&
+            (parsed[action] === null || isValidKeyCombination(parsed[action]))
+        );
+        if (hasAllKeys) {
+          const normalized = {} as ShortcutBindings;
+          for (const action of SHORTCUT_ACTIONS) {
+            const val = parsed[action];
+            normalized[action] =
+              val === null
+                ? null
+                : {
+                    code: (val as KeyCombination).code,
+                    ctrl: Boolean((val as KeyCombination).ctrl),
+                    meta: Boolean((val as KeyCombination).meta),
+                    alt: Boolean((val as KeyCombination).alt),
+                    shift: Boolean((val as KeyCombination).shift),
+                  };
+          }
+          shortcutBindings = normalized;
+          persistShortcutBindings(shortcutBindings);
+        }
+      }
+
+      if (settings.themePreset) {
+        setStoredThemePresetId(settings.themePreset);
+      }
+      if (typeof settings.startupIntro === "boolean") {
+        setStartupIntroEnabled(settings.startupIntro);
+      }
+
+      set({ settings, eqPresets, playbackRate, shortcutBindings, loaded: true });
     } catch {
       set({ loaded: true });
     }
@@ -269,6 +312,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   removeFolder: async (path) => {
     const folders = await api.removeFolder(path);
     set((s) => ({ settings: { ...s.settings, folders } }));
+    await useLibraryStore.getState().refreshLibrary();
   },
 
   updateEqualizer: async (config) => {
@@ -290,18 +334,47 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
 
   saveEqPreset: async (name) => {
     const eq = get().settings.equalizer;
-    const created = await api.saveEqPreset({
+    const saved = await api.saveEqPreset({
       name,
       preampDb: eq.preampDb,
       bands: [...eq.bands],
     });
-    set((s) => ({
-      eqPresets: [...s.eqPresets, created],
-      settings: {
-        ...s.settings,
-        equalizer: { ...s.settings.equalizer, presetName: created.name },
+    const nextSettings: AppSettings = {
+      ...get().settings,
+      equalizer: { ...eq, presetName: saved.name },
+    };
+    set((s) => {
+      const exists = s.eqPresets.some((p) => p.id === saved.id);
+      return {
+        eqPresets: exists
+          ? s.eqPresets.map((p) => (p.id === saved.id ? saved : p))
+          : [...s.eqPresets, saved],
+        settings: nextSettings,
+      };
+    });
+    await api.saveSettings(nextSettings);
+  },
+
+  deleteEqPreset: async (id) => {
+    await api.deleteEqPreset(id);
+    const deleted = get().eqPresets.find((p) => p.id === id);
+    const currentEq = get().settings.equalizer;
+    const clearPresetName =
+      deleted && currentEq.presetName?.toLowerCase() === deleted.name.toLowerCase();
+    const nextSettings: AppSettings = {
+      ...get().settings,
+      equalizer: {
+        ...currentEq,
+        presetName: clearPresetName ? null : currentEq.presetName,
       },
+    };
+    set((s) => ({
+      eqPresets: s.eqPresets.filter((p) => p.id !== id),
+      settings: nextSettings,
     }));
+    if (clearPresetName) {
+      await api.saveSettings(nextSettings);
+    }
   },
 
   updateCrossfade: async (config) => {
@@ -313,18 +386,19 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
 
   setPlaybackRate: async (rate) => {
     const clamped = clampPlaybackRate(rate);
-    set({ playbackRate: clamped });
+    set((s) => ({
+      playbackRate: clamped,
+      settings: { ...s.settings, playbackRate: clamped },
+    }));
     try {
       localStorage.setItem(PLAYBACK_RATE_STORAGE_KEY, String(clamped));
     } catch {
       // Ignore storage errors
     }
-    if (isTauriRuntime()) {
-      try {
-        await invoke("set_playback_rate", { rate: clamped });
-      } catch {
-        // Backend command may not be exposed yet
-      }
+    try {
+      await api.setPlaybackRate(clamped);
+    } catch {
+      // Ignore if backend engine unavailable
     }
   },
 
@@ -343,7 +417,9 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
       shift: Boolean(combo.shift),
     };
     persistShortcutBindings(next);
-    set({ shortcutBindings: next });
+    const nextSettings: AppSettings = { ...get().settings, shortcutBindings: next };
+    set({ shortcutBindings: next, settings: nextSettings });
+    void api.saveSettings(nextSettings).catch(() => {});
     return conflict;
   },
 
@@ -354,12 +430,16 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
       [action]: defaults[action],
     };
     persistShortcutBindings(next);
-    set({ shortcutBindings: next });
+    const nextSettings: AppSettings = { ...get().settings, shortcutBindings: next };
+    set({ shortcutBindings: next, settings: nextSettings });
+    void api.saveSettings(nextSettings).catch(() => {});
   },
 
   resetAllShortcuts: () => {
     const defaults = getDefaultShortcutBindings();
     persistShortcutBindings(defaults);
-    set({ shortcutBindings: defaults });
+    const nextSettings: AppSettings = { ...get().settings, shortcutBindings: defaults };
+    set({ shortcutBindings: defaults, settings: nextSettings });
+    void api.saveSettings(nextSettings).catch(() => {});
   },
 }));

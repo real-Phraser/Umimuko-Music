@@ -21,19 +21,20 @@
       },
       {
         "label": "mini-player",
-        "title": "Umimuko Mini Player",
+        "title": "Umimuko Music · Mini player",
         "url": "index.html?window=mini-player",
-        "width": 360,
-        "height": 160,
+        "width": 448,
+        "height": 80,
         "alwaysOnTop": true,
         "decorations": false,
         "transparent": true,
-        "resizable": true,
+        "resizable": false,
+        "focusable": false,
         "visible": false
       }
     ],
     "security": {
-      "csp": null,
+      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost https://asset.localhost data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost asset: http://asset.localhost https://asset.localhost ws://localhost:1421 http://localhost:1420",
       "assetProtocol": {
         "enable": true,
         "scope": ["**"]

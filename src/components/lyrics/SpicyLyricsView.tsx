@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLibraryStore } from "../../store/useLibraryStore";
 import { usePlayerStore } from "../../store/usePlayerStore";
+import { useSettingsStore } from "../../store/useSettingsStore";
 import type { LyricLine, LyricWord } from "../../types/ipc";
 import { Icon } from "../Icon";
 
@@ -55,13 +56,19 @@ function InterludeDotsRow({
   progress,
   accentColor,
   onBackgroundColor,
+  oppositeAligned = false,
 }: {
   progress: number;
   accentColor: string;
   onBackgroundColor: string;
+  oppositeAligned?: boolean;
 }) {
   return (
-    <div className="w-full px-4 py-2.5 flex items-center gap-2.5">
+    <div
+      className={`w-full px-4 py-2.5 flex items-center gap-2.5 ${
+        oppositeAligned ? "justify-end" : ""
+      }`}
+    >
       {[0, 1, 2].map((dotIndex) => {
         const dotStart = dotIndex / 3;
         const dotFill = clamp01((progress - dotStart) * 3);
@@ -131,6 +138,7 @@ function SyllableSweepLine({
   unlitColor,
   accentColor,
   isBackground = false,
+  oppositeAligned = false,
 }: {
   words: LyricWord[];
   isLineActive: boolean;
@@ -140,6 +148,7 @@ function SyllableSweepLine({
   unlitColor: string;
   accentColor: string;
   isBackground?: boolean;
+  oppositeAligned?: boolean;
 }) {
   const groups = useMemo(() => groupWords(words), [words]);
   const wholeLiftPx = isBackground ? -2 : -3;
@@ -148,6 +157,8 @@ function SyllableSweepLine({
   return (
     <div
       className={`w-full flex flex-wrap items-baseline ${
+        oppositeAligned ? "justify-end" : ""
+      } ${
         isBackground
           ? "text-[17px] leading-[24px] font-semibold"
           : "text-[28px] leading-[36px] tracking-[-0.3px] font-extrabold"
@@ -245,7 +256,10 @@ export function SpicyLyricsView({
   const refreshLyrics = usePlayerStore((s) => s.refreshLyrics);
   const openDialog = useLibraryStore((s) => s.openDialog);
   const setFullPlayerOpen = usePlayerStore((s) => s.setFullPlayerOpen);
-  const hasApiKey = useLibraryStore(() => false); // Checked via settings store below
+  const hasApiKey = useSettingsStore(
+    (s) => s.settings.spicyLyricsApiKey.trim().length > 0
+  );
+  const playbackRate = useSettingsStore((s) => s.playbackRate);
 
   const [interpolatedMs, setInterpolatedMs] = useState(positionMs);
   const [userScrolled, setUserScrolled] = useState(false);
@@ -253,6 +267,8 @@ export function SpicyLyricsView({
   const [showRomanized, setShowRomanized] = useState(getShowRomanizedPref);
 
   const latestPositionRef = useRef(positionMs);
+  const latestRateRef = useRef(playbackRate);
+  latestRateRef.current = Math.min(4, Math.max(0.25, playbackRate || 1));
   const smoothTimeRef = useRef(positionMs);
   const pendingCorrectionRef = useRef(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -260,8 +276,6 @@ export function SpicyLyricsView({
   const introRef = useRef<HTMLDivElement | null>(null);
   const resumeTimerRef = useRef<number | null>(null);
   const isProgrammaticScrollRef = useRef(false);
-
-  void hasApiKey;
 
   useEffect(() => {
     const onPrefChange = (e: Event) => {
@@ -301,7 +315,7 @@ export function SpicyLyricsView({
       const dtMs = lastTime === 0 ? 0 : Math.min(100, Math.max(0, now - lastTime));
       lastTime = now;
 
-      let smooth = smoothTimeRef.current + dtMs;
+      let smooth = smoothTimeRef.current + dtMs * latestRateRef.current;
       const pending = pendingCorrectionRef.current;
       if (Math.abs(pending) > 0.5) {
         const step = pending * 0.25;
@@ -426,8 +440,9 @@ export function SpicyLyricsView({
             className="text-sm leading-relaxed"
             style={{ color: onBackgroundColor, opacity: 0.58 }}
           >
-            No synchronized or static lyrics were found for this track. Add a Spicy Lyrics
-            API key in Settings to unlock word-by-word synced lyrics.
+            {hasApiKey
+              ? "No synchronized or static lyrics were found for this track on Spicy Lyrics or locally."
+              : "No synchronized or static lyrics were found for this track. Add a Spicy Lyrics API key in Settings to unlock word-by-word synced lyrics."}
           </p>
           <div className="flex items-center gap-2.5 mt-1">
             {currentTrackId && (
@@ -495,6 +510,7 @@ export function SpicyLyricsView({
               progress={introProgress}
               accentColor={accentColor}
               onBackgroundColor={onBackgroundColor}
+              oppositeAligned={Boolean(firstLine?.oppositeAligned)}
             />
           </div>
         )}
@@ -543,7 +559,9 @@ export function SpicyLyricsView({
                 : distance === 2
                   ? 2
                   : 3;
-          const offsetX = !isStatic && activeIndex >= 0 && isActive ? 4 : 0;
+          const isOpposite = Boolean(line.oppositeAligned);
+          const offsetX =
+            !isStatic && activeIndex >= 0 && isActive ? (isOpposite ? -4 : 4) : 0;
           const offsetY =
             isStatic || activeIndex < 0
               ? 0
@@ -607,7 +625,9 @@ export function SpicyLyricsView({
                       void seek(line.startMs);
                     }
                   }}
-                  className="w-full text-left px-4 py-2 origin-left cursor-pointer"
+                  className={`w-full px-4 py-2 cursor-pointer ${
+                    isOpposite ? "text-right origin-right" : "text-left origin-left"
+                  }`}
                   style={{
                     opacity: targetAlpha,
                     transform: `translate3d(${offsetX}px, ${offsetY}px, 0) scale(${targetScale})`,
@@ -626,10 +646,11 @@ export function SpicyLyricsView({
                       litColor={onBackgroundColor}
                       unlitColor={
                         isActive
-                          ? "rgba(245, 247, 250, 0.34)"
-                          : "rgba(245, 247, 250, 0.72)"
+                          ? `color-mix(in srgb, ${onBackgroundColor} 34%, transparent)`
+                          : `color-mix(in srgb, ${onBackgroundColor} 72%, transparent)`
                       }
                       accentColor={accentColor}
+                      oppositeAligned={isOpposite}
                     />
                   ) : (
                     <div
@@ -669,10 +690,11 @@ export function SpicyLyricsView({
                         isLineActive={isActive}
                         isLinePast={isPast}
                         nowMs={interpolatedMs}
-                        litColor="rgba(245, 247, 250, 0.72)"
-                        unlitColor="rgba(245, 247, 250, 0.36)"
+                        litColor={`color-mix(in srgb, ${onBackgroundColor} 72%, transparent)`}
+                        unlitColor={`color-mix(in srgb, ${onBackgroundColor} 36%, transparent)`}
                         accentColor={accentColor}
                         isBackground
+                        oppositeAligned={isOpposite}
                       />
                     </div>
                   )}
@@ -685,6 +707,7 @@ export function SpicyLyricsView({
                     progress={gapProgress}
                     accentColor={accentColor}
                     onBackgroundColor={onBackgroundColor}
+                    oppositeAligned={Boolean(nextLine?.oppositeAligned)}
                   />
                 </div>
               )}
@@ -693,18 +716,29 @@ export function SpicyLyricsView({
         })}
 
         {/* Attribution footer matching SpicyLyricsView.kt */}
-        <div className="px-3 py-5 flex items-center justify-between gap-2">
-          <span
-            className="text-xs"
-            style={{ color: onBackgroundColor, opacity: 0.42 }}
-          >
-            Source: {lyrics.source || "SpicyLyrics"}
-          </span>
+        <div className="px-3 py-5 flex items-start justify-between gap-2">
+          <div className="min-w-0 flex-1 space-y-1">
+            {lyrics.songWriters && lyrics.songWriters.length > 0 && (
+              <div
+                className="text-xs"
+                style={{ color: onBackgroundColor, opacity: 0.52 }}
+              >
+                Written by: {lyrics.songWriters.join(", ")}
+              </div>
+            )}
+            <div
+              className="text-xs"
+              style={{ color: onBackgroundColor, opacity: 0.42 }}
+            >
+              Source: {lyrics.source || "SpicyLyrics"}
+              {lyrics.uploaderName ? ` · Synced by ${lyrics.uploaderName}` : ""}
+            </div>
+          </div>
           {currentTrackId && (
             <button
               type="button"
               onClick={() => void refreshLyrics(currentTrackId)}
-              className="p-1.5 rounded-full hover:bg-white/10 cursor-pointer"
+              className="p-1.5 rounded-full hover:bg-black/10 cursor-pointer shrink-0"
               style={{ color: onBackgroundColor, opacity: 0.55 }}
               title="Refresh lyrics"
             >

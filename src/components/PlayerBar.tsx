@@ -3,7 +3,10 @@ import { api } from "../api/tauri";
 import { useLibraryStore } from "../store/useLibraryStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { formatDuration } from "../utils/format";
+import { ArtistNames, LibraryIndex } from "../utils/libraryIndex";
 import { Artwork } from "./Artwork";
+import { BouncingText } from "./BouncingText";
+import { HoverLinkText } from "./HoverLinkText";
 import { Icon } from "./Icon";
 
 /** Port of CompactProgress.kt: thin 3px track at rest, thickens with thumb on press/hover. */
@@ -138,15 +141,62 @@ function formatSleepRemaining(remainingMs: number): string {
   return `${mins}:${secs.toString().padStart(2, "0")}`;
 }
 
+function PlayerBarProgress({
+  duration,
+  hasTrack,
+}: {
+  duration: number;
+  hasTrack: boolean;
+}) {
+  const positionMs = usePlayerStore((s) => s.playback.positionMs);
+  const seek = usePlayerStore((s) => s.seek);
+  const [seekPreview, setSeekPreview] = useState<number | null>(null);
+
+  const progress =
+    duration > 0 ? Math.max(0, Math.min(1, positionMs / duration)) : 0;
+  const displayTimeMs =
+    seekPreview !== null ? Math.round(seekPreview * duration) : positionMs;
+
+  return (
+    <div className="w-full flex items-center gap-2">
+      <span className="text-[11px] leading-[16px] tabular-nums w-[38px] text-right shrink-0">
+        {formatDuration(displayTimeMs)}
+      </span>
+      <CompactProgress
+        value={progress}
+        enabled={hasTrack && duration > 0}
+        label="Playback position"
+        className="flex-1"
+        onPreview={setSeekPreview}
+        onCommit={(f) => void seek(Math.round(f * duration))}
+      />
+      <span className="text-[11px] leading-[16px] tabular-nums w-[38px] shrink-0">
+        {formatDuration(duration)}
+      </span>
+    </div>
+  );
+}
+
 export function PlayerBar() {
-  const playback = usePlayerStore((s) => s.playback);
+  const track = usePlayerStore((s) => s.playback.currentTrack);
+  const status = usePlayerStore((s) => s.playback.status);
+  const playbackDurationMs = usePlayerStore((s) => s.playback.durationMs);
+  const volume = usePlayerStore((s) => s.playback.volume);
+  const muted = usePlayerStore((s) => s.playback.muted);
+  const shuffle = usePlayerStore((s) => s.playback.shuffle);
+  const repeat = usePlayerStore((s) => s.playback.repeat);
+  const sleepTimerRemainingMs = usePlayerStore(
+    (s) => s.playback.sleepTimerRemainingMs
+  );
   const queueDrawerOpen = usePlayerStore((s) => s.queueDrawerOpen);
   const fullPlayerOpen = usePlayerStore((s) => s.fullPlayerOpen);
+  const miniPlayerOpen = usePlayerStore((s) => s.miniPlayerOpen);
+  const playbackError = usePlayerStore((s) => s.playbackError);
+  const clearPlaybackError = usePlayerStore((s) => s.clearPlaybackError);
 
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
   const nextTrack = usePlayerStore((s) => s.nextTrack);
   const prevTrack = usePlayerStore((s) => s.prevTrack);
-  const seek = usePlayerStore((s) => s.seek);
   const setVolume = usePlayerStore((s) => s.setVolume);
   const toggleMute = usePlayerStore((s) => s.toggleMute);
   const toggleShuffle = usePlayerStore((s) => s.toggleShuffle);
@@ -156,87 +206,156 @@ export function PlayerBar() {
   const setFullPlayerTab = usePlayerStore((s) => s.setFullPlayerTab);
 
   const playlists = useLibraryStore((s) => s.playlists);
+  const createPlaylist = useLibraryStore((s) => s.createPlaylist);
   const addTrackToPlaylist = useLibraryStore((s) => s.addTrackToPlaylist);
   const toggleLike = useLibraryStore((s) => s.toggleLike);
   const openDialog = useLibraryStore((s) => s.openDialog);
+  const setActiveNav = useLibraryStore((s) => s.setActiveNav);
+  const setLibraryTab = useLibraryStore((s) => s.setLibraryTab);
+  const setSelectedPlaylistId = useLibraryStore((s) => s.setSelectedPlaylistId);
+  const setSelectedAlbumId = useLibraryStore((s) => s.setSelectedAlbumId);
+  const setSearchQuery = useLibraryStore((s) => s.setSearchQuery);
 
   const [playlistMenuOpen, setPlaylistMenuOpen] = useState(false);
-  const [seekPreview, setSeekPreview] = useState<number | null>(null);
+  const [newPlaylistName, setNewPlaylistName] = useState("");
+  const [creatingPlaylist, setCreatingPlaylist] = useState(false);
   const [volumePreview, setVolumePreview] = useState<number | null>(null);
 
-  const track = playback.currentTrack;
-  const isPlaying = playback.status === "playing";
-  const duration = playback.durationMs || track?.durationMs || 0;
-  const progress =
-    duration > 0 ? Math.max(0, Math.min(1, playback.positionMs / duration)) : 0;
-  const displayTimeMs =
-    seekPreview !== null ? Math.round(seekPreview * duration) : playback.positionMs;
+  const isPlaying = status === "playing";
+  const duration = playbackDurationMs || track?.durationMs || 0;
 
-  const effectiveVolume = playback.muted ? 0 : playback.volume;
+  const effectiveVolume = muted ? 0 : volume;
   const displayedVolumePct = Math.round(
     (volumePreview !== null ? volumePreview : effectiveVolume) * 100
   );
   const sleepActive =
-    playback.sleepTimerRemainingMs !== null && playback.sleepTimerRemainingMs > 0;
+    sleepTimerRemainingMs !== null && sleepTimerRemainingMs > 0;
 
   return (
-    <footer
-      className="shrink-0 px-4 py-2 adaptive-transition select-none"
+    <div
+      className="shrink-0 overflow-hidden"
       style={{
-        backgroundColor: "var(--surface-2)",
-        color: "var(--bar-content)",
+        maxHeight: miniPlayerOpen ? 0 : 180,
+        opacity: miniPlayerOpen ? 0 : 1,
+        pointerEvents: miniPlayerOpen ? "none" : "auto",
+        transition: miniPlayerOpen
+          ? "max-height 130ms cubic-bezier(0.4, 0, 0.2, 1), opacity 130ms cubic-bezier(0.4, 0, 0.2, 1)"
+          : "max-height 150ms cubic-bezier(0.4, 0, 0.2, 1), opacity 150ms cubic-bezier(0.4, 0, 0.2, 1)",
       }}
+      aria-hidden={miniPlayerOpen}
     >
+      {playbackError && (
+        <div
+          className="px-4 py-1.5 flex items-center justify-between gap-3 text-xs"
+          style={{
+            backgroundColor: "var(--danger-container)",
+            color: "var(--danger)",
+            borderTop: "1px solid color-mix(in srgb, var(--danger) 35%, transparent)",
+          }}
+        >
+          <span className="truncate">{playbackError}</span>
+          <button
+            type="button"
+            onClick={clearPlaybackError}
+            className="w-6 h-6 rounded-full flex items-center justify-center hover:bg-black/15 cursor-pointer shrink-0"
+            aria-label="Dismiss error"
+          >
+            <Icon name="close" size={14} />
+          </button>
+        </div>
+      )}
+      <footer
+        className="px-4 py-2 adaptive-transition select-none"
+        style={{
+          backgroundColor: "var(--surface-2)",
+          color: "var(--bar-content)",
+        }}
+      >
       {/* 72dp inner row matching PlayerBar.kt line 56 */}
       <div className="h-[72px] w-full flex items-center gap-4">
         {/* Left: 56dp Artwork + Title + Artist · Album (weight 1) */}
         <div className="flex-1 min-w-0 flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => {
-              if (!track) return;
-              setFullPlayerTab("artwork");
-              setFullPlayerOpen(true);
-            }}
-            disabled={!track}
-            className="flex items-center gap-3 min-w-0 text-left cursor-pointer disabled:cursor-default group"
-          >
-            <Artwork
-              artworkPath={track?.artworkPath}
-              accentColor={track?.accentColor}
-              alt={track?.title ?? "No track"}
-              size="md"
-              rounded="rounded-[14px]"
-              className="!w-14 !h-14"
-            />
-            <div className="min-w-0 flex flex-col gap-[2px]">
+          <div className="flex items-center gap-3 min-w-0 text-left">
+            <button
+              type="button"
+              onClick={() => {
+                if (!track) return;
+                setFullPlayerTab("artwork");
+                setFullPlayerOpen(true);
+              }}
+              disabled={!track}
+              className="shrink-0 cursor-pointer disabled:cursor-default"
+              aria-label="Open full player"
+            >
+              <Artwork
+                artworkPath={track?.artworkPath}
+                accentColor={track?.accentColor}
+                alt={track?.title ?? "No track"}
+                size="md"
+                active={Boolean(track)}
+                rounded="rounded-[14px]"
+                className="!w-14 !h-14"
+              />
+            </button>
+            <div className="min-w-0 flex-1 flex flex-col gap-[2px]">
+              <BouncingText
+                text={track?.title ?? "Pick something to play"}
+                enabled={Boolean(track)}
+                onClick={() => {
+                  if (!track) return;
+                  setFullPlayerTab("artwork");
+                  setFullPlayerOpen(true);
+                }}
+                className="text-[14px] leading-[20px] font-semibold"
+              />
               <div
-                className={`text-[14px] leading-[20px] font-semibold truncate ${
-                  track ? "group-hover:underline" : ""
-                }`}
-              >
-                {track?.title ?? "Pick something to play"}
-              </div>
-              <div
-                className="text-[11px] leading-[16px] font-normal truncate"
+                className="text-[11px] leading-[16px] font-normal flex items-center min-w-0"
                 style={{ color: "var(--bar-secondary)" }}
               >
                 {track ? (
                   <>
-                    <span>{track.artist}</span>
+                    <HoverLinkText
+                      text={ArtistNames.format(track.artist, "Unknown artist")}
+                      enabled={Boolean(track.artist)}
+                      onClick={() => {
+                        const firstArtist =
+                          ArtistNames.split(track.artist)[0] ?? track.artist;
+                        setSelectedAlbumId(null);
+                        setSelectedPlaylistId(null);
+                        setSearchQuery(firstArtist);
+                        setLibraryTab("artists");
+                        setActiveNav("library");
+                      }}
+                      className="min-w-0"
+                    />
                     {track.album && (
                       <>
-                        <span className="mx-2 opacity-62">·</span>
-                        <span className="opacity-62">{track.album}</span>
+                        <span className="mx-1.5 opacity-62 shrink-0">·</span>
+                        <HoverLinkText
+                          text={track.album}
+                          enabled
+                          onClick={() => {
+                            const matched = LibraryIndex.albums(
+                              useLibraryStore.getState().tracks
+                            ).find(
+                              (a) => ArtistNames.key(a.title) === ArtistNames.key(track.album)
+                            );
+                            setSelectedPlaylistId(null);
+                            setSelectedAlbumId(matched ? matched.id : track.album);
+                            setLibraryTab("albums");
+                            setActiveNav("library");
+                          }}
+                          className="min-w-0 opacity-62"
+                        />
                       </>
                     )}
                   </>
                 ) : (
-                  "Your music, your space"
+                  <span className="truncate">Your music, your space</span>
                 )}
               </div>
             </div>
-          </button>
+          </div>
         </div>
 
         {/* Center: Transport above Progress (weight 1.5, max 560dp) */}
@@ -248,13 +367,13 @@ export function PlayerBar() {
               onClick={() => void toggleShuffle()}
               className="relative w-9 h-9 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer"
               style={{
-                color: playback.shuffle ? "var(--bar-accent)" : "var(--bar-content)",
+                color: shuffle ? "var(--bar-accent)" : "var(--bar-content)",
               }}
-              aria-label={playback.shuffle ? "Shuffle on" : "Shuffle off"}
-              title={playback.shuffle ? "Shuffle on" : "Shuffle off"}
+              aria-label={shuffle ? "Shuffle on" : "Shuffle off"}
+              title={shuffle ? "Shuffle on" : "Shuffle off"}
             >
               <Icon name="shuffle" size={24} />
-              {playback.shuffle && (
+              {shuffle && (
                 <span
                   className="absolute bottom-[1px] w-1 h-1 rounded-full"
                   style={{ backgroundColor: "var(--accent)" }}
@@ -307,18 +426,18 @@ export function PlayerBar() {
               className="relative w-9 h-9 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer"
               style={{
                 color:
-                  playback.repeat !== "off"
+                  repeat !== "off"
                     ? "var(--bar-accent)"
                     : "var(--bar-content)",
               }}
-              aria-label={`Repeat ${playback.repeat}`}
-              title={`Repeat ${playback.repeat}`}
+              aria-label={`Repeat ${repeat}`}
+              title={`Repeat ${repeat}`}
             >
               <Icon
-                name={playback.repeat === "one" ? "repeat_one" : "repeat"}
+                name={repeat === "one" ? "repeat_one" : "repeat"}
                 size={24}
               />
-              {playback.repeat !== "off" && (
+              {repeat !== "off" && (
                 <span
                   className="absolute bottom-[1px] w-1 h-1 rounded-full"
                   style={{ backgroundColor: "var(--accent)" }}
@@ -327,22 +446,7 @@ export function PlayerBar() {
             </button>
           </div>
 
-          <div className="w-full flex items-center gap-2">
-            <span className="text-[11px] leading-[16px] tabular-nums w-[38px] text-right shrink-0">
-              {formatDuration(displayTimeMs)}
-            </span>
-            <CompactProgress
-              value={progress}
-              enabled={Boolean(track && duration > 0)}
-              label="Playback position"
-              className="flex-1"
-              onPreview={setSeekPreview}
-              onCommit={(f) => void seek(Math.round(f * duration))}
-            />
-            <span className="text-[11px] leading-[16px] tabular-nums w-[38px] shrink-0">
-              {formatDuration(duration)}
-            </span>
-          </div>
+          <PlayerBarProgress duration={duration} hasTrack={Boolean(track)} />
         </div>
 
         {/* Right: Actions + Single-row Volume (PlayerBar.kt lines 97-141) */}
@@ -375,49 +479,115 @@ export function PlayerBar() {
             </button>
 
             {playlistMenuOpen && track && (
-              <>
+              <div
+                className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/55 backdrop-blur-[2px]"
+                onMouseDown={(e) => {
+                  if (e.target === e.currentTarget) setPlaylistMenuOpen(false);
+                }}
+              >
                 <div
-                  className="fixed inset-0 z-30"
-                  onClick={() => setPlaylistMenuOpen(false)}
-                />
-                <div
-                  className="absolute right-0 bottom-10 z-40 w-48 py-1.5 rounded-2xl shadow-xl text-xs"
+                  className="w-full max-w-[380px] p-6 rounded-[28px] flex flex-col gap-4 shadow-2xl dialog-motion-enter"
                   style={{
-                    backgroundColor: "var(--surface-3)",
+                    backgroundColor: "var(--surface-2)",
                     border: "1px solid var(--outline)",
                     color: "var(--text-primary)",
                   }}
                 >
-                  <div
-                    className="px-3.5 py-1 text-[10px] uppercase tracking-wider"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    Add to playlist
-                  </div>
-                  {playlists.length === 0 ? (
-                    <div
-                      className="px-3.5 py-2"
-                      style={{ color: "var(--text-secondary)" }}
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-[20px] leading-[26px] font-normal">
+                      Add to playlist
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setPlaylistMenuOpen(false)}
+                      className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer"
+                      aria-label="Close"
                     >
-                      No playlists yet
-                    </div>
-                  ) : (
-                    playlists.map((pl) => (
-                      <button
-                        key={pl.id}
-                        type="button"
-                        onClick={() => {
-                          void addTrackToPlaylist(pl.id, track.id);
-                          setPlaylistMenuOpen(false);
-                        }}
-                        className="w-full px-3.5 py-1.5 text-left truncate hover:bg-[var(--surface-variant)] cursor-pointer"
+                      <Icon name="close" size={20} />
+                    </button>
+                  </div>
+
+                  <div className="max-h-56 overflow-y-auto flex flex-col gap-1">
+                    {playlists.length === 0 ? (
+                      <div
+                        className="py-4 text-center text-sm"
+                        style={{ color: "var(--text-secondary)" }}
                       >
-                        {pl.name}
-                      </button>
-                    ))
-                  )}
+                        No playlists yet. Create one below.
+                      </div>
+                    ) : (
+                      playlists.map((pl) => {
+                        const alreadyIn = pl.trackIds.includes(track.id);
+                        return (
+                          <button
+                            key={pl.id}
+                            type="button"
+                            onClick={() => {
+                              if (!alreadyIn) {
+                                void addTrackToPlaylist(pl.id, track.id);
+                              }
+                              setPlaylistMenuOpen(false);
+                            }}
+                            className="w-full px-3.5 py-2.5 rounded-xl text-left text-sm flex items-center justify-between hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
+                          >
+                            <span className="truncate font-medium">{pl.name}</span>
+                            <span
+                              className="text-xs shrink-0 ml-2"
+                              style={{
+                                color: alreadyIn
+                                  ? "var(--accent)"
+                                  : "var(--text-secondary)",
+                              }}
+                            >
+                              {alreadyIn
+                                ? "Added"
+                                : `${pl.trackIds.length} ${pl.trackIds.length === 1 ? "track" : "tracks"}`}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const trimmed = newPlaylistName.trim();
+                      if (!trimmed || creatingPlaylist) return;
+                      setCreatingPlaylist(true);
+                      try {
+                        await createPlaylist(trimmed, [track.id]);
+                        setNewPlaylistName("");
+                        setPlaylistMenuOpen(false);
+                      } finally {
+                        setCreatingPlaylist(false);
+                      }
+                    }}
+                    className="flex items-center gap-2 pt-2 border-t"
+                    style={{ borderColor: "var(--outline)" }}
+                  >
+                    <input
+                      type="text"
+                      value={newPlaylistName}
+                      onChange={(e) => setNewPlaylistName(e.target.value)}
+                      placeholder="New playlist name..."
+                      className="flex-1 min-w-0 px-3 py-2 rounded-xl text-sm outline-none border border-[var(--outline-strong)] focus:border-[var(--accent)]"
+                      style={{ backgroundColor: "var(--surface-1)" }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={!newPlaylistName.trim() || creatingPlaylist}
+                      className="h-9 px-4 rounded-full text-sm font-medium disabled:opacity-40 cursor-pointer"
+                      style={{
+                        backgroundColor: "var(--accent)",
+                        color: "var(--on-accent)",
+                      }}
+                    >
+                      Create
+                    </button>
+                  </form>
                 </div>
-              </>
+              </div>
             )}
           </div>
 
@@ -446,7 +616,7 @@ export function PlayerBar() {
             >
               <Icon name="timer" size={14} style={{ color: "var(--accent)" }} />
               <span className="min-w-[44px] text-[11px] leading-[16px] font-bold tabular-nums text-center">
-                {formatSleepRemaining(playback.sleepTimerRemainingMs!)}
+                {formatSleepRemaining(sleepTimerRemainingMs!)}
               </span>
             </button>
           ) : (
@@ -510,11 +680,11 @@ export function PlayerBar() {
             onClick={() => void toggleMute()}
             className="ml-2 w-7 h-7 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer"
             style={{ color: "var(--bar-secondary)" }}
-            aria-label={playback.muted ? "Unmute" : "Mute"}
-            title={playback.muted ? "Unmute" : "Mute"}
+            aria-label={muted ? "Unmute" : "Mute"}
+            title={muted ? "Unmute" : "Mute"}
           >
             <Icon
-              name={playback.muted || playback.volume === 0 ? "muted" : "volume"}
+              name={muted || volume === 0 ? "muted" : "volume"}
               size={20}
             />
           </button>
@@ -527,7 +697,7 @@ export function PlayerBar() {
               className="w-[72px] lg:w-[104px]"
               onPreview={setVolumePreview}
               onCommit={(f) => {
-                if (playback.muted && f > 0) {
+                if (muted && f > 0) {
                   void toggleMute();
                 }
                 void setVolume(f);
@@ -540,6 +710,7 @@ export function PlayerBar() {
           </span>
         </div>
       </div>
-    </footer>
+      </footer>
+    </div>
   );
 }

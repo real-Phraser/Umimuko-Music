@@ -11,6 +11,8 @@ const DEFAULT_SPICY_LYRICS_API: &str = "https://api.spicylyrics.org";
 const DEFAULT_ITUNES_API: &str = "https://itunes.apple.com";
 const USER_AGENT: &str = "UmimukoMusic/0.26.1 ( https://github.com/real-Phraser )";
 const CACHE_SUBDIR: &str = "spicy-lyrics-v2";
+const MAX_HTTP_LYRICS_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SIDECAR_LYRICS_BYTES: u64 = 2 * 1024 * 1024;
 const ITUNES_SEARCH_LIMIT: usize = 25;
 const ITUNES_ARTIST_SEARCH_LIMIT: usize = 5;
 const ITUNES_LOOKUP_LIMIT: usize = 200;
@@ -44,9 +46,15 @@ impl SpicyLyricsService {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(8))
             .connect_timeout(Duration::from_secs(6))
+            .read_timeout(Duration::from_secs(8))
             .user_agent(USER_AGENT)
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .unwrap_or_else(|_| {
+                reqwest::Client::builder()
+                    .timeout(Duration::from_secs(8))
+                    .build()
+                    .unwrap_or_default()
+            });
 
         Self {
             cache_dir: cache_root.join(CACHE_SUBDIR),
@@ -78,7 +86,11 @@ impl SpicyLyricsService {
     }
 
     fn disk_cache_path(&self, key: &str) -> PathBuf {
-        self.cache_dir.join(format!("{key}.json"))
+        let safe_key: String = key
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        self.cache_dir.join(format!("{safe_key}.json"))
     }
 
     fn read_disk_cache(&self, key: &str) -> Option<SpicyLyrics> {
@@ -132,22 +144,22 @@ impl SpicyLyricsService {
             }
         }
 
-        // 4. Sidecar (.ttml / .lrc) fallback
+        // 4. Sidecar (.ttml / .lrc) fallback (memory-only, never disk-cached)
         if let Some(ref track_path) = query.track_path {
             if let Some(sidecar) = Self::load_sidecar_lyrics(track_path) {
                 if !sidecar.lines.is_empty() {
-                    self.store_cache(&key, &sidecar);
+                    self.store_memory_cache(&key, &sidecar);
                     return Some(sidecar);
                 }
             }
         }
 
-        // 5. Embedded lyrics fallback
+        // 5. Embedded lyrics fallback (memory-only, never disk-cached)
         if let Some(ref embedded) = query.embedded_lyrics {
             if !embedded.trim().is_empty() {
                 let parsed = SpicyLyricsParser::parse_auto(embedded, "embedded");
                 if !parsed.lines.is_empty() {
-                    self.store_cache(&key, &parsed);
+                    self.store_memory_cache(&key, &parsed);
                     return Some(parsed);
                 }
             }
@@ -156,7 +168,7 @@ impl SpicyLyricsService {
                 if let Some(embedded) = meta.embedded_lyrics {
                     let parsed = SpicyLyricsParser::parse_auto(&embedded, "embedded");
                     if !parsed.lines.is_empty() {
-                        self.store_cache(&key, &parsed);
+                        self.store_memory_cache(&key, &parsed);
                         return Some(parsed);
                     }
                 }
@@ -166,11 +178,30 @@ impl SpicyLyricsService {
         None
     }
 
-    fn store_cache(&self, key: &str, lyrics: &SpicyLyrics) {
+    fn store_memory_cache(&self, key: &str, lyrics: &SpicyLyrics) {
         if let Ok(mut guard) = self.memory_cache.write() {
             guard.insert(key.to_string(), lyrics.clone());
         }
+    }
+
+    fn store_cache(&self, key: &str, lyrics: &SpicyLyrics) {
+        self.store_memory_cache(key, lyrics);
         self.write_disk_cache(key, lyrics);
+    }
+
+    /// Clears all cached lyrics from memory and removes all `.json` files in `cache_dir`.
+    pub fn clear_cache(&self) {
+        if let Ok(mut guard) = self.memory_cache.write() {
+            guard.clear();
+        }
+        if let Ok(entries) = std::fs::read_dir(&self.cache_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
     }
 
     /// Removes any cached lyrics for `query` from memory and disk so the next fetch refreshes.
@@ -198,6 +229,12 @@ impl SpicyLyricsService {
 
         for (sidecar, source) in candidates {
             if sidecar.is_file() {
+                let len_ok = std::fs::metadata(&sidecar)
+                    .map(|m| m.len() <= MAX_SIDECAR_LYRICS_BYTES)
+                    .unwrap_or(false);
+                if !len_ok {
+                    continue;
+                }
                 if let Ok(content) = std::fs::read_to_string(&sidecar) {
                     if !content.trim().is_empty() {
                         let parsed = SpicyLyricsParser::parse_auto(&content, source);
@@ -236,7 +273,17 @@ impl SpicyLyricsService {
         if !resp.status().is_success() {
             return None;
         }
-        let body = resp.text().await.ok()?;
+        if resp
+            .content_length()
+            .is_some_and(|len| len > MAX_HTTP_LYRICS_BYTES as u64)
+        {
+            return None;
+        }
+        let bytes = resp.bytes().await.ok()?;
+        if bytes.len() > MAX_HTTP_LYRICS_BYTES {
+            return None;
+        }
+        let body = String::from_utf8(bytes.to_vec()).ok()?;
         let parsed = SpicyLyricsParser::parse_auto(&body, "SpicyLyrics");
         if parsed.lines.is_empty() {
             None
@@ -378,7 +425,18 @@ impl SpicyLyricsService {
             .await
             .ok()?;
         if resp.status().is_success() {
-            resp.text().await.ok()
+            if resp
+                .content_length()
+                .is_some_and(|len| len > MAX_HTTP_LYRICS_BYTES as u64)
+            {
+                return None;
+            }
+            let bytes = resp.bytes().await.ok()?;
+            if bytes.len() <= MAX_HTTP_LYRICS_BYTES {
+                String::from_utf8(bytes.to_vec()).ok()
+            } else {
+                None
+            }
         } else {
             None
         }
@@ -506,7 +564,7 @@ pub fn extract_matching_itunes_artist_ids(itunes_json: &str, artist: &str) -> Ve
         }
     }
 
-    matches.sort_by(|a, b| b.1.cmp(&a.1));
+    matches.sort_by_key(|a| std::cmp::Reverse(a.1));
     dedup_u64(matches.into_iter().map(|(id, _)| id))
 }
 
@@ -597,7 +655,7 @@ pub fn extract_matching_itunes_album_ids(
         matches.push((collection_id, album_score + artist_score));
     }
 
-    matches.sort_by(|a, b| b.1.cmp(&a.1));
+    matches.sort_by_key(|a| std::cmp::Reverse(a.1));
     dedup_u64(matches.into_iter().map(|(id, _)| id))
 }
 
@@ -1092,6 +1150,78 @@ mod tests {
         assert_eq!(lyrics.lines[0].words.len(), 2);
 
         server_task.await.unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_clear_cache_and_sidecar_not_disk_cached() {
+        let tmp = std::env::temp_dir().join(format!("umimuko_lyr_clr_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let song_path = tmp.join("track.mp3");
+        std::fs::write(&song_path, b"dummy").unwrap();
+        std::fs::write(tmp.join("track.lrc"), "[00:01.00] Local line\n").unwrap();
+
+        let cache_root = tmp.join("cache");
+        let svc = SpicyLyricsService::new(&cache_root);
+
+        let query = LyricsQuery {
+            title: "Track".into(),
+            artist: "Artist".into(),
+            album: None,
+            duration_ms: Some(120_000),
+            track_path: Some(song_path),
+            embedded_lyrics: None,
+            api_key: None,
+        };
+
+        let sidecar = svc.fetch_lyrics(&query).await.unwrap();
+        assert_eq!(sidecar.source, "sidecar:lrc");
+        let disk_dir = cache_root.join(CACHE_SUBDIR);
+        let disk_count = std::fs::read_dir(&disk_dir)
+            .map(|rd| rd.flatten().count())
+            .unwrap_or(0);
+        assert_eq!(disk_count, 0, "sidecar lyrics must not be disk-cached");
+
+        // Write a disk cache file and verify clear_cache removes both memory & disk entries
+        svc.store_cache("manual_key", &sidecar);
+        assert!(disk_dir.join("manual_key.json").exists());
+        svc.clear_cache();
+        assert!(!disk_dir.join("manual_key.json").exists());
+        assert!(svc.memory_cache.read().unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_lyrics_subdir_sidecar_and_invalidate_cache() {
+        let tmp = std::env::temp_dir().join(format!("umimuko_lyr_sub_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("lyrics")).unwrap();
+
+        let song_path = tmp.join("song.flac");
+        std::fs::write(&song_path, b"dummy").unwrap();
+        std::fs::write(tmp.join("lyrics/song.lrc"), "[00:02.00] Subdir line\n").unwrap();
+
+        let cache_root = tmp.join("cache");
+        let svc = SpicyLyricsService::new(&cache_root);
+        let query = LyricsQuery {
+            title: "Song".into(),
+            artist: "Artist".into(),
+            album: None,
+            duration_ms: Some(120_000),
+            track_path: Some(song_path),
+            embedded_lyrics: None,
+            api_key: None,
+        };
+
+        let res = svc.fetch_lyrics(&query).await.unwrap();
+        assert_eq!(res.lines[0].text, "Subdir line");
+
+        svc.invalidate_cache(&query);
+        assert!(svc.memory_cache.read().unwrap().is_empty());
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

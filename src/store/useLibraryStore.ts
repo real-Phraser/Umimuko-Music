@@ -1,15 +1,17 @@
 import { create } from "zustand";
 import { api } from "../api/tauri";
 import type {
+  HomePin,
   LibraryScanProgress,
   Playlist,
   TagUpdateInput,
   Track,
 } from "../types/ipc";
+import type { SortField } from "../utils/libraryIndex";
 
+export type { SortField };
 export type NavSection = "home" | "library" | "liked" | "search";
 export type LibraryTab = "songs" | "albums" | "artists" | "playlists" | "folders";
-export type SortField = "title" | "artist" | "album" | "addedAt" | "durationMs";
 export type DialogType =
   | null
   | "equalizer"
@@ -22,12 +24,14 @@ interface LibraryStore {
   tracks: Track[];
   playlists: Playlist[];
   pinnedTrackIds: string[];
+  homePins: HomePin[];
   scanProgress: LibraryScanProgress;
   loading: boolean;
 
   activeNav: NavSection;
   libraryTab: LibraryTab;
   selectedPlaylistId: string | null;
+  selectedAlbumId: string | null;
   searchQuery: string;
   sortBy: SortField;
   sortDir: "asc" | "desc";
@@ -40,15 +44,20 @@ interface LibraryStore {
   scanFolders: (folders?: string[]) => Promise<void>;
   toggleLike: (trackId: string) => Promise<void>;
   togglePin: (trackId: string) => Promise<void>;
+  toggleHomePin: (pinType: "album" | "playlist", id: string) => Promise<void>;
+  moveHomePin: (pinType: "album" | "playlist", id: string, delta: number) => Promise<void>;
   updateTags: (input: TagUpdateInput) => Promise<void>;
   deleteTrack: (trackId: string, deleteFile?: boolean) => Promise<void>;
   createPlaylist: (name: string, trackIds?: string[]) => Promise<Playlist>;
+  renamePlaylist: (playlistId: string, name: string) => Promise<void>;
   addTrackToPlaylist: (playlistId: string, trackId: string) => Promise<void>;
+  removeTrackFromPlaylist: (playlistId: string, trackId: string) => Promise<void>;
   deletePlaylist: (playlistId: string) => Promise<void>;
 
   setActiveNav: (nav: NavSection) => void;
   setLibraryTab: (tab: LibraryTab) => void;
   setSelectedPlaylistId: (id: string | null) => void;
+  setSelectedAlbumId: (id: string | null) => void;
   setSearchQuery: (query: string) => void;
   setSort: (field: SortField) => void;
   openDialog: (dialog: DialogType) => void;
@@ -59,12 +68,14 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   tracks: [],
   playlists: [],
   pinnedTrackIds: [],
+  homePins: [],
   scanProgress: { scanning: false, scanned: 0, total: 0 },
   loading: false,
 
   activeNav: "home",
   libraryTab: "songs",
   selectedPlaylistId: null,
+  selectedAlbumId: null,
   searchQuery: "",
   sortBy: "addedAt",
   sortDir: "desc",
@@ -75,12 +86,13 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   init: async () => {
     set({ loading: true });
     try {
-      const [tracks, playlists, pinnedTrackIds] = await Promise.all([
+      const [tracks, playlists, pinnedTrackIds, homePins] = await Promise.all([
         api.getTracks(),
         api.getPlaylists(),
         api.getPinnedTrackIds(),
+        api.getHomePins(),
       ]);
-      set({ tracks, playlists, pinnedTrackIds, loading: false });
+      set({ tracks, playlists, pinnedTrackIds, homePins, loading: false });
     } catch {
       set({ loading: false });
     }
@@ -98,12 +110,13 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   },
 
   refreshLibrary: async () => {
-    const [tracks, playlists, pinnedTrackIds] = await Promise.all([
+    const [tracks, playlists, pinnedTrackIds, homePins] = await Promise.all([
       api.getTracks(),
       api.getPlaylists(),
       api.getPinnedTrackIds(),
+      api.getHomePins(),
     ]);
-    set({ tracks, playlists, pinnedTrackIds });
+    set({ tracks, playlists, pinnedTrackIds, homePins });
   },
 
   scanFolders: async (folders) => {
@@ -131,6 +144,31 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     set({ pinnedTrackIds });
   },
 
+  toggleHomePin: async (pinType, id) => {
+    const homePins = await api.toggleHomePin(pinType, id);
+    set((s) => ({
+      homePins,
+      playlists:
+        pinType === "playlist"
+          ? s.playlists.map((p) =>
+              p.id === id
+                ? {
+                    ...p,
+                    pinned: homePins.some(
+                      (hp) => hp.type === "playlist" && hp.id === id
+                    ),
+                  }
+                : p
+            )
+          : s.playlists,
+    }));
+  },
+
+  moveHomePin: async (pinType, id, delta) => {
+    const homePins = await api.moveHomePin(pinType, id, delta);
+    set({ homePins });
+  },
+
   updateTags: async (input) => {
     const updated = await api.updateTrackTags(input);
     set((s) => ({
@@ -153,8 +191,22 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     return created;
   },
 
+  renamePlaylist: async (playlistId, name) => {
+    const updated = await api.renamePlaylist(playlistId, name);
+    set((s) => ({
+      playlists: s.playlists.map((p) => (p.id === playlistId ? updated : p)),
+    }));
+  },
+
   addTrackToPlaylist: async (playlistId, trackId) => {
     const updated = await api.addTrackToPlaylist(playlistId, trackId);
+    set((s) => ({
+      playlists: s.playlists.map((p) => (p.id === playlistId ? updated : p)),
+    }));
+  },
+
+  removeTrackFromPlaylist: async (playlistId, trackId) => {
+    const updated = await api.removeTrackFromPlaylist(playlistId, trackId);
     set((s) => ({
       playlists: s.playlists.map((p) => (p.id === playlistId ? updated : p)),
     }));
@@ -165,12 +217,16 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     set((s) => ({
       playlists: s.playlists.filter((p) => p.id !== playlistId),
       selectedPlaylistId: s.selectedPlaylistId === playlistId ? null : s.selectedPlaylistId,
+      homePins: s.homePins.filter(
+        (hp) => !(hp.type === "playlist" && hp.id === playlistId)
+      ),
     }));
   },
 
   setActiveNav: (activeNav) => set({ activeNav }),
   setLibraryTab: (libraryTab) => set({ libraryTab }),
   setSelectedPlaylistId: (selectedPlaylistId) => set({ selectedPlaylistId }),
+  setSelectedAlbumId: (selectedAlbumId) => set({ selectedAlbumId }),
   setSearchQuery: (searchQuery) => set({ searchQuery }),
   setSort: (field) =>
     set((s) => ({

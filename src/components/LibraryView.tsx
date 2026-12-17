@@ -1,36 +1,23 @@
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { useEffect, useMemo, useState } from "react";
-import { useLibraryStore, type SortField } from "../store/useLibraryStore";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useLibraryStore } from "../store/useLibraryStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useSettingsStore } from "../store/useSettingsStore";
 import type { Track } from "../types/ipc";
+import {
+  ArtistNames,
+  LibraryIndex,
+  SORT_OPTIONS,
+  countLabel,
+  folderLeafName,
+  parentDir,
+  sortTracks,
+} from "../utils/libraryIndex";
+import { useVirtualList } from "../utils/useVirtualList";
 import { Artwork } from "./Artwork";
+import { AutoHideListScrollbar } from "./AutoHideListScrollbar";
 import { Icon } from "./Icon";
 import { TrackRow } from "./TrackRow";
-
-const SORT_OPTIONS: Array<{ field: SortField; label: string }> = [
-  { field: "title", label: "Title" },
-  { field: "artist", label: "Artist" },
-  { field: "album", label: "Album" },
-  { field: "addedAt", label: "Date Added" },
-  { field: "durationMs", label: "Duration" },
-];
-
-function parentDir(path: string): string {
-  const normalized = path.replace(/\\/g, "/");
-  const idx = normalized.lastIndexOf("/");
-  return idx > 0 ? normalized.slice(0, idx) : "/";
-}
-
-function folderLeafName(dir: string): string {
-  const cleaned = dir.replace(/\\/g, "/").replace(/\/+$/, "");
-  const idx = cleaned.lastIndexOf("/");
-  return idx >= 0 ? cleaned.slice(idx + 1) || dir : dir;
-}
-
-function countLabel(n: number, singular: string): string {
-  return `${n} ${n === 1 ? singular : `${singular}s`}`;
-}
 
 interface LibraryViewProps {
   canGoBack?: boolean;
@@ -42,8 +29,9 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
   const libraryTab = useLibraryStore((s) => s.libraryTab);
   const tracks = useLibraryStore((s) => s.tracks);
   const playlists = useLibraryStore((s) => s.playlists);
-  const pinnedTrackIds = useLibraryStore((s) => s.pinnedTrackIds);
+  const homePins = useLibraryStore((s) => s.homePins);
   const selectedPlaylistId = useLibraryStore((s) => s.selectedPlaylistId);
+  const selectedAlbumId = useLibraryStore((s) => s.selectedAlbumId);
   const searchQuery = useLibraryStore((s) => s.searchQuery);
   const sortBy = useLibraryStore((s) => s.sortBy);
   const sortDir = useLibraryStore((s) => s.sortDir);
@@ -52,11 +40,14 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
   const setActiveNav = useLibraryStore((s) => s.setActiveNav);
   const setLibraryTab = useLibraryStore((s) => s.setLibraryTab);
   const setSelectedPlaylistId = useLibraryStore((s) => s.setSelectedPlaylistId);
+  const setSelectedAlbumId = useLibraryStore((s) => s.setSelectedAlbumId);
   const setSearchQuery = useLibraryStore((s) => s.setSearchQuery);
   const setSort = useLibraryStore((s) => s.setSort);
   const createPlaylist = useLibraryStore((s) => s.createPlaylist);
+  const renamePlaylist = useLibraryStore((s) => s.renamePlaylist);
+  const removeTrackFromPlaylist = useLibraryStore((s) => s.removeTrackFromPlaylist);
   const deletePlaylist = useLibraryStore((s) => s.deletePlaylist);
-  const togglePin = useLibraryStore((s) => s.togglePin);
+  const toggleHomePin = useLibraryStore((s) => s.toggleHomePin);
   const openDialog = useLibraryStore((s) => s.openDialog);
   const scanFolders = useLibraryStore((s) => s.scanFolders);
   const addFolder = useSettingsStore((s) => s.addFolder);
@@ -66,17 +57,37 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
   const [searchOpen, setSearchOpen] = useState(activeNav === "search");
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [newPlaylistModal, setNewPlaylistModal] = useState(false);
+  const [renamePlaylistModal, setRenamePlaylistModal] = useState(false);
+  const [renamePlaylistName, setRenamePlaylistName] = useState("");
   const [deletePlaylistConfirm, setDeletePlaylistConfirm] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState("");
+  const [playlistSorted, setPlaylistSorted] = useState(false);
+  const [openMenuTrackIndex, setOpenMenuTrackIndex] = useState<number | null>(null);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
   const [selectedFilter, setSelectedFilter] = useState<{
     kind: "album" | "artist" | "folder";
     value: string;
-  } | null>(null);
+  } | null>(() =>
+    selectedAlbumId ? { kind: "album", value: selectedAlbumId } : null
+  );
+
+  // Sync external album selection (e.g. from HomeScreen)
+  useEffect(() => {
+    if (selectedAlbumId) {
+      setSelectedFilter({ kind: "album", value: selectedAlbumId });
+    }
+  }, [selectedAlbumId]);
 
   // Clear local sub-filter when switching tabs at top level
   useEffect(() => {
-    setSelectedFilter(null);
-  }, [activeNav, libraryTab]);
+    if (!selectedAlbumId) {
+      setSelectedFilter(null);
+    }
+  }, [activeNav, libraryTab, selectedAlbumId]);
+
+  useEffect(() => {
+    setPlaylistSorted(false);
+  }, [selectedPlaylistId]);
 
   useEffect(() => {
     if (activeNav === "search") {
@@ -89,16 +100,32 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
     [playlists, selectedPlaylistId]
   );
 
+  const allAlbums = useMemo(() => LibraryIndex.albums(tracks), [tracks]);
+  const allArtists = useMemo(() => LibraryIndex.artists(tracks), [tracks]);
+
   const filteredAndSortedTracks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    let list = tracks.filter((t) => {
+    const albumTrackIds =
+      selectedFilter?.kind === "album"
+        ? new Set(
+            allAlbums
+              .find((a) => a.id === selectedFilter.value)
+              ?.tracks.map((t) => t.id) ?? []
+          )
+        : null;
+
+    const list = tracks.filter((t) => {
       if (activeNav === "liked" && !t.liked) return false;
       if (selectedFilter) {
-        if (selectedFilter.kind === "album" && t.album !== selectedFilter.value) {
-          return false;
+        if (selectedFilter.kind === "album" && albumTrackIds) {
+          if (!albumTrackIds.has(t.id)) return false;
         }
-        if (selectedFilter.kind === "artist" && t.artist !== selectedFilter.value) {
-          return false;
+        if (selectedFilter.kind === "artist") {
+          const split = ArtistNames.split(t.artist);
+          const keys = (split.length > 0 ? split : ["Unknown artist"]).map((a) =>
+            ArtistNames.key(a)
+          );
+          if (!keys.includes(selectedFilter.value)) return false;
         }
         if (
           selectedFilter.kind === "folder" &&
@@ -117,89 +144,29 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
       );
     });
 
-    list = [...list].sort((a, b) => {
-      let cmp = 0;
-      if (sortBy === "addedAt" || sortBy === "durationMs") {
-        cmp = a[sortBy] - b[sortBy];
-      } else {
-        cmp = a[sortBy].localeCompare(b[sortBy], undefined, { sensitivity: "base" });
-      }
-      return sortDir === "asc" ? cmp : -cmp;
-    });
-    return list;
-  }, [tracks, activeNav, selectedFilter, searchQuery, sortBy, sortDir]);
+    return sortTracks(list, sortBy, sortDir);
+  }, [tracks, allAlbums, activeNav, selectedFilter, searchQuery, sortBy, sortDir]);
 
   const albums = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const map = new Map<
-      string,
-      {
-        id: string;
-        title: string;
-        subtitle: string;
-        artworkPath: string | null;
-        accentColor: string | null;
-        tracks: Track[];
-      }
-    >();
-    for (const t of tracks) {
-      const albumTitle = t.album || "Unknown Album";
-      const artistName = t.albumArtist || t.artist || "Unknown Artist";
-      const key = `${albumTitle}__${artistName}`;
-      const existing = map.get(key);
-      if (existing) {
-        existing.tracks.push(t);
-        if (!existing.artworkPath && t.artworkPath) {
-          existing.artworkPath = t.artworkPath;
-        }
-      } else {
-        map.set(key, {
-          id: albumTitle,
-          title: albumTitle,
-          subtitle: artistName,
-          artworkPath: t.artworkPath,
-          accentColor: t.accentColor,
-          tracks: [t],
-        });
-      }
-    }
-    return [...map.values()]
-      .filter(
-        (a) =>
-          !q ||
-          a.title.toLowerCase().includes(q) ||
-          a.subtitle.toLowerCase().includes(q) ||
-          a.tracks.some((t) => t.title.toLowerCase().includes(q))
-      )
-      .sort((a, b) => a.title.localeCompare(b.title));
-  }, [tracks, searchQuery]);
+    return allAlbums.filter(
+      (a) =>
+        !q ||
+        a.title.toLowerCase().includes(q) ||
+        a.subtitle.toLowerCase().includes(q) ||
+        a.tracks.some((t) => t.title.toLowerCase().includes(q))
+    );
+  }, [allAlbums, searchQuery]);
 
   const artists = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const map = new Map<string, Track[]>();
-    for (const t of tracks) {
-      const name = t.artist || "Unknown Artist";
-      const list = map.get(name) ?? [];
-      list.push(t);
-      map.set(name, list);
-    }
-    return [...map.entries()]
-      .map(([artist, items]) => ({
-        id: artist,
-        title: artist,
-        subtitle: countLabel(items.length, "track"),
-        artworkPath: items.find((t) => t.artworkPath)?.artworkPath ?? null,
-        accentColor: items.find((t) => t.accentColor)?.accentColor ?? null,
-        tracks: items,
-      }))
-      .filter(
-        (a) =>
-          !q ||
-          a.title.toLowerCase().includes(q) ||
-          a.tracks.some((t) => t.title.toLowerCase().includes(q))
-      )
-      .sort((a, b) => a.title.localeCompare(b.title));
-  }, [tracks, searchQuery]);
+    return allArtists.filter(
+      (a) =>
+        !q ||
+        a.title.toLowerCase().includes(q) ||
+        a.tracks.some((t) => t.title.toLowerCase().includes(q))
+    );
+  }, [allArtists, searchQuery]);
 
   const folders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -298,6 +265,7 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
   const handleBack = () => {
     if (selectedFilter) {
       setSelectedFilter(null);
+      setSelectedAlbumId(null);
       setSearchQuery("");
       return;
     }
@@ -342,9 +310,43 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
         libraryTab === "albums" ||
         libraryTab === "artists"));
 
-  const displayedTracks = activePlaylist
-    ? activePlaylistTracks
-    : filteredAndSortedTracks;
+  const displayedTracks = useMemo(() => {
+    if (!activePlaylist) return filteredAndSortedTracks;
+    return playlistSorted
+      ? sortTracks(activePlaylistTracks, sortBy, sortDir)
+      : activePlaylistTracks;
+  }, [activePlaylist, activePlaylistTracks, playlistSorted, filteredAndSortedTracks, sortBy, sortDir]);
+
+  const displayedTrackIds = useMemo(
+    () => displayedTracks.map((t) => t.id),
+    [displayedTracks]
+  );
+
+  useEffect(() => {
+    setOpenMenuTrackIndex(null);
+  }, [displayedTracks]);
+
+  useEffect(() => {
+    if (listScrollRef.current) {
+      listScrollRef.current.scrollTop = 0;
+    }
+  }, [activeNav, libraryTab, selectedPlaylistId, selectedFilter]);
+
+  const getTrackRowHeight = useCallback(
+    (idx: number) => (displayedTracks[idx]?.durationMs > 0 ? 84 : 68),
+    [displayedTracks]
+  );
+  const pinnedTrackIndices = useMemo(
+    () => (openMenuTrackIndex !== null ? [openMenuTrackIndex] : undefined),
+    [openMenuTrackIndex]
+  );
+  const virtualTracks = useVirtualList({
+    scrollRef: listScrollRef,
+    count: !showGroups ? displayedTracks.length : 0,
+    getItemHeight: getTrackRowHeight,
+    overscan: 8,
+    pinnedIndices: pinnedTrackIndices,
+  });
 
   // Header title & subtitle matching LibraryPanel.kt lines 363-445
   let title = "Tracks";
@@ -359,8 +361,15 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
     if (selectedFilter.kind === "folder") {
       title = folderLeafName(selectedFilter.value);
       subtitle = `${countLabel(displayedTracks.length, "track")} · ${selectedFilter.value}`;
+    } else if (selectedFilter.kind === "album") {
+      const grp = allAlbums.find((a) => a.id === selectedFilter.value);
+      title = grp?.title ?? selectedFilter.value;
+      subtitle = grp
+        ? `${grp.subtitle} · ${countLabel(displayedTracks.length, "track")}`
+        : countLabel(displayedTracks.length, "track");
     } else {
-      title = selectedFilter.value;
+      const grp = allArtists.find((a) => a.id === selectedFilter.value);
+      title = grp?.title ?? selectedFilter.value;
       subtitle = countLabel(displayedTracks.length, "track");
     }
   } else if (activePlaylist) {
@@ -385,25 +394,41 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
 
   const showActionBar = !(showGroups && countInHeader);
 
-  const albumPinTrackId =
-    selectedFilter?.kind === "album" ? displayedTracks[0]?.id ?? null : null;
-  const isAlbumPinned = albumPinTrackId
-    ? pinnedTrackIds.includes(albumPinTrackId)
+  const albumPinId =
+    selectedFilter?.kind === "album" ? selectedFilter.value : null;
+  const isAlbumPinned = albumPinId
+    ? homePins.some((p) => p.type === "album" && p.id === albumPinId)
+    : false;
+  const isPlaylistPinned = activePlaylist
+    ? homePins.some((p) => p.type === "playlist" && p.id === activePlaylist.id)
     : false;
 
-  const handleOpenAlbumFromRow = (albumName: string) => {
-    setActiveNav("library");
-    setLibraryTab("albums");
-    setSelectedPlaylistId(null);
-    setSelectedFilter({ kind: "album", value: albumName || "Unknown Album" });
-  };
+  const handleOpenAlbumFromRow = useCallback(
+    (albumName: string) => {
+      const targetKey = ArtistNames.key(albumName);
+      const matched = allAlbums.find((a) => ArtistNames.key(a.title) === targetKey);
+      const albumId = matched ? matched.id : albumName || "Unknown album";
+      setActiveNav("library");
+      setLibraryTab("albums");
+      setSelectedPlaylistId(null);
+      setSelectedAlbumId(albumId);
+      setSelectedFilter({
+        kind: "album",
+        value: albumId,
+      });
+    },
+    [allAlbums, setActiveNav, setLibraryTab, setSelectedAlbumId, setSelectedPlaylistId]
+  );
 
-  const handleOpenArtistFromRow = (artistName: string) => {
-    setActiveNav("library");
-    setLibraryTab("artists");
-    setSelectedPlaylistId(null);
-    setSelectedFilter({ kind: "artist", value: artistName || "Unknown Artist" });
-  };
+  const handleOpenArtistFromRow = useCallback(
+    (artistName: string) => {
+      setActiveNav("library");
+      setLibraryTab("artists");
+      setSelectedPlaylistId(null);
+      setSelectedFilter({ kind: "artist", value: artistName || "Unknown Artist" });
+    },
+    [setActiveNav, setLibraryTab, setSelectedPlaylistId]
+  );
 
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-[10px]">
@@ -531,7 +556,9 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
                   }}
                 >
                   <span>
-                    Sort: {activeSortLabel} ({sortDir === "asc" ? "↑" : "↓"})
+                    {activePlaylist && !playlistSorted
+                      ? "Sort: Playlist order"
+                      : `Sort: ${activeSortLabel} (${sortDir === "asc" ? "↑" : "↓"})`}
                   </span>
                 </button>
                 {sortMenuOpen && (
@@ -548,14 +575,32 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
                         boxShadow: "var(--shadow-elevated)",
                       }}
                     >
+                      {activePlaylist && playlistSorted && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPlaylistSorted(false);
+                            setSortMenuOpen(false);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium hover:bg-[var(--surface-variant)] cursor-pointer transition-colors border-b"
+                          style={{
+                            borderColor: "var(--outline)",
+                            color: "var(--text-secondary)",
+                          }}
+                        >
+                          Playlist order
+                        </button>
+                      )}
                       {SORT_OPTIONS.map((opt) => {
-                        const isSelected = sortBy === opt.field;
+                        const isSelected =
+                          sortBy === opt.field && (!activePlaylist || playlistSorted);
                         return (
                           <button
                             key={opt.field}
                             type="button"
                             onClick={() => {
                               setSort(opt.field);
+                              if (activePlaylist) setPlaylistSorted(true);
                               setSortMenuOpen(false);
                             }}
                             className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] flex items-center justify-between hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
@@ -598,10 +643,7 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
                 type="button"
                 disabled={displayedTracks.length === 0}
                 onClick={() =>
-                  void playTrack(
-                    displayedTracks[0].id,
-                    displayedTracks.map((t) => t.id)
-                  )
+                  void playTrack(displayedTracks[0].id, displayedTrackIds)
                 }
                 className="h-10 pl-[14px] pr-[18px] rounded-full text-[14px] leading-[20px] font-medium flex items-center gap-2 transition-opacity hover:opacity-90 disabled:opacity-40 cursor-pointer"
                 style={{
@@ -632,10 +674,10 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
               </button>
             )}
 
-          {albumPinTrackId && (
+          {albumPinId && (
             <button
               type="button"
-              onClick={() => void togglePin(albumPinTrackId)}
+              onClick={() => void toggleHomePin("album", albumPinId)}
               className="h-10 px-3 rounded-full text-[14px] leading-[20px] font-medium flex items-center gap-1.5 hover:bg-[var(--surface-variant)] cursor-pointer"
               style={{ color: "var(--accent)" }}
             >
@@ -645,14 +687,36 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
           )}
 
           {activePlaylist && (
-            <button
-              type="button"
-              onClick={() => setDeletePlaylistConfirm(true)}
-              className="h-10 px-3 rounded-full text-[14px] leading-[20px] font-medium hover:bg-[var(--surface-variant)] cursor-pointer"
-              style={{ color: "var(--accent)" }}
-            >
-              Delete
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => void toggleHomePin("playlist", activePlaylist.id)}
+                className="h-10 px-3 rounded-full text-[14px] leading-[20px] font-medium flex items-center gap-1.5 hover:bg-[var(--surface-variant)] cursor-pointer"
+                style={{ color: "var(--accent)" }}
+              >
+                <Icon name={isPlaylistPinned ? "unpin" : "pin"} size={20} />
+                <span>{isPlaylistPinned ? "Unpin" : "Pin to Home"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRenamePlaylistName(activePlaylist.name);
+                  setRenamePlaylistModal(true);
+                }}
+                className="h-10 px-3 rounded-full text-[14px] leading-[20px] font-medium hover:bg-[var(--surface-variant)] cursor-pointer"
+                style={{ color: "var(--accent)" }}
+              >
+                Rename
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeletePlaylistConfirm(true)}
+                className="h-10 px-3 rounded-full text-[14px] leading-[20px] font-medium hover:bg-[var(--surface-variant)] cursor-pointer"
+                style={{ color: "var(--accent)" }}
+              >
+                Delete
+              </button>
+            </>
           )}
 
           {selectedFilter?.kind === "folder" && (
@@ -673,7 +737,8 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
       )}
 
       {/* Scrollable Grid or Track List (LibraryPanel.kt lines 597-663) */}
-      <div className="flex-1 min-h-0 overflow-y-auto pr-3 pb-6">
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <div ref={listScrollRef} className="flex-1 min-h-0 overflow-y-auto no-scrollbar pr-3 pb-6">
         {showGroups ? (
           visibleGroups.length === 0 ? (
             <div className="h-full min-h-[280px] flex flex-col items-center justify-center gap-3 text-center">
@@ -766,19 +831,52 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
             </div>
           </div>
         ) : (
-          <div className="flex flex-col gap-1">
-            {displayedTracks.map((track, idx) => (
-              <TrackRow
-                key={track.id}
-                track={track}
-                index={idx}
-                queueIds={displayedTracks.map((t) => t.id)}
-                onOpenAlbum={handleOpenAlbumFromRow}
-                onOpenArtist={handleOpenArtistFromRow}
-              />
-            ))}
+          <div
+            className="relative w-full"
+            style={{ height: virtualTracks.totalHeight }}
+          >
+            {virtualTracks.virtualItems.map((vItem) => {
+              const track = displayedTracks[vItem.index];
+              if (!track) return null;
+              return (
+                <div
+                  key={track.id}
+                  style={{
+                    position: "absolute",
+                    top: vItem.top,
+                    left: 0,
+                    right: 0,
+                    zIndex: openMenuTrackIndex === vItem.index ? 40 : 1,
+                  }}
+                >
+                  <TrackRow
+                    track={track}
+                    index={vItem.index}
+                    queueIds={displayedTrackIds}
+                    openUpward={
+                      displayedTracks.length > 4 &&
+                      vItem.index >= displayedTracks.length - 3
+                    }
+                    onMenuOpenChange={(open) =>
+                      setOpenMenuTrackIndex((prev) =>
+                        open ? vItem.index : prev === vItem.index ? null : prev
+                      )
+                    }
+                    onOpenAlbum={handleOpenAlbumFromRow}
+                    onOpenArtist={handleOpenArtistFromRow}
+                    onRemoveFromPlaylist={
+                      activePlaylist
+                        ? () => void removeTrackFromPlaylist(activePlaylist.id, track.id)
+                        : undefined
+                    }
+                  />
+                </div>
+              );
+            })}
           </div>
         )}
+        </div>
+        <AutoHideListScrollbar scrollRef={listScrollRef} />
       </div>
 
       {/* New Playlist Modal (LibraryPanel.kt lines 695-707) */}
@@ -828,6 +926,69 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
               <button
                 type="submit"
                 disabled={!newPlaylistName.trim()}
+                className="h-10 px-4 rounded-full text-sm font-medium hover:bg-[var(--surface-variant)] disabled:opacity-40 cursor-pointer transition-colors"
+                style={{ color: "var(--accent)" }}
+              >
+                Save
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Rename Playlist Modal */}
+      {renamePlaylistModal && activePlaylist && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/55 backdrop-blur-[2px]"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setRenamePlaylistModal(false);
+          }}
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const trimmed = renamePlaylistName.trim();
+              if (!trimmed) return;
+              await renamePlaylist(activePlaylist.id, trimmed);
+              setRenamePlaylistModal(false);
+            }}
+            className="w-full max-w-[400px] p-6 rounded-[28px] flex flex-col gap-[18px] shadow-2xl"
+            style={{
+              backgroundColor: "var(--surface-2)",
+              border: "1px solid var(--outline)",
+            }}
+          >
+            <h2 className="text-[22px] leading-[28px] font-normal">
+              Rename playlist
+            </h2>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+                Playlist name
+              </span>
+              <input
+                type="text"
+                autoFocus
+                value={renamePlaylistName}
+                onChange={(e) => setRenamePlaylistName(e.target.value)}
+                placeholder="Playlist name"
+                className="w-full px-3.5 py-2.5 rounded-xl text-sm outline-none border border-[var(--outline-strong)] focus:border-[var(--accent)] transition-colors"
+                style={{
+                  backgroundColor: "var(--surface-1)",
+                }}
+              />
+            </label>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRenamePlaylistModal(false)}
+                className="h-10 px-4 rounded-full text-sm font-medium hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
+                style={{ color: "var(--accent)" }}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={!renamePlaylistName.trim()}
                 className="h-10 px-4 rounded-full text-sm font-medium hover:bg-[var(--surface-variant)] disabled:opacity-40 cursor-pointer transition-colors"
                 style={{ color: "var(--accent)" }}
               >

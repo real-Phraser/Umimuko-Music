@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { resolveArtworkUrl } from "../../api/tauri";
+import { api, resolveArtworkUrl } from "../../api/tauri";
 import { useLibraryStore } from "../../store/useLibraryStore";
 import { Icon } from "../Icon";
 import { DialogShell } from "./DialogShell";
@@ -48,6 +48,11 @@ export function TagEditorDialog() {
   const [genre, setGenre] = useState("");
   const [year, setYear] = useState("");
   const [trackNum, setTrackNum] = useState("");
+  const [discNum, setDiscNum] = useState("");
+  const [lyrics, setLyrics] = useState("");
+  const [previewCoverUrl, setPreviewCoverUrl] = useState<string | null>(null);
+  const [fetchedCoverBase64, setFetchedCoverBase64] = useState<string | null>(null);
+  const [fetchingCover, setFetchingCover] = useState(false);
   const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isError, setIsError] = useState(false);
@@ -61,14 +66,58 @@ export function TagEditorDialog() {
     setGenre(track.genre);
     setYear(track.year !== null && track.year > 0 ? String(track.year) : "");
     setTrackNum(track.trackNum !== null && track.trackNum > 0 ? String(track.trackNum) : "");
+    setDiscNum(track.discNum !== null && track.discNum > 0 ? String(track.discNum) : "");
+    setLyrics("");
+    setPreviewCoverUrl(resolveArtworkUrl(track.artworkPath));
+    setFetchedCoverBase64(null);
+    setFetchingCover(false);
     setStatusMessage(null);
     setIsError(false);
+
+    let cancelled = false;
+    void api
+      .getTrackTags(track.id)
+      .then((tags) => {
+        if (cancelled) return;
+        setDiscNum(tags.discNum !== null && tags.discNum > 0 ? String(tags.discNum) : "");
+        setLyrics(tags.lyrics || "");
+        if (tags.artworkPath) {
+          setPreviewCoverUrl(resolveArtworkUrl(tags.artworkPath));
+        }
+      })
+      .catch(() => {
+        // Fallback to track summary fields
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [track]);
 
   if (!track) return null;
 
   const ext = track.path.split(".").pop()?.toUpperCase() || "AUDIO";
-  const coverUrl = resolveArtworkUrl(track.artworkPath);
+  const coverUrl = previewCoverUrl ?? resolveArtworkUrl(track.artworkPath);
+
+  const handleAutoFetchCover = async () => {
+    setFetchingCover(true);
+    setStatusMessage("Searching iTunes, Deezer & MusicBrainz for cover art...");
+    setIsError(false);
+    try {
+      const res = await api.fetchCoverArt(artist.trim(), album.trim(), title.trim());
+      setFetchedCoverBase64(res.imageBase64);
+      setPreviewCoverUrl(`data:image/jpeg;base64,${res.imageBase64}`);
+      setStatusMessage(`Cover art fetched from ${res.source}. Click Save Changes to embed.`);
+      setIsError(false);
+    } catch (err) {
+      setStatusMessage(
+        err instanceof Error ? err.message : "Could not find matching cover art."
+      );
+      setIsError(true);
+    } finally {
+      setFetchingCover(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,6 +135,9 @@ export function TagEditorDialog() {
         genre: genre.trim(),
         year: year.trim() ? Number(year) : null,
         trackNum: trackNum.trim() ? Number(trackNum) : null,
+        discNum: discNum.trim() ? Number(discNum) : null,
+        lyrics: lyrics.trim(),
+        coverArtBase64: fetchedCoverBase64,
       });
     } catch {
       setStatusMessage("Failed writing tags to file. Please check file permissions.");
@@ -134,11 +186,32 @@ export function TagEditorDialog() {
               <Icon name="music" size={32} style={{ color: "var(--accent)" }} />
             )}
           </div>
-          <div className="min-w-0 flex-1 space-y-1">
+          <div className="min-w-0 flex-1 space-y-2">
             <div className="text-sm font-semibold">Cover Artwork</div>
             <div className="text-xs truncate" style={{ color: "var(--text-secondary)" }}>
               {track.artist} · {track.album}
             </div>
+            <button
+              type="button"
+              disabled={fetchingCover || saving}
+              onClick={() => void handleAutoFetchCover()}
+              className="h-9 px-3.5 rounded-full text-xs font-medium inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 transition-colors hover:opacity-90"
+              style={{
+                backgroundColor: "var(--accent-container)",
+                color: "var(--on-accent-container)",
+              }}
+            >
+              {fetchingCover && (
+                <span
+                  className="w-3.5 h-3.5 rounded-full border-2 border-t-transparent animate-spin"
+                  style={{
+                    borderColor: "var(--on-accent-container)",
+                    borderTopColor: "transparent",
+                  }}
+                />
+              )}
+              <span>{fetchingCover ? "Fetching..." : "Auto-Fetch Artwork"}</span>
+            </button>
           </div>
         </div>
 
@@ -185,7 +258,27 @@ export function TagEditorDialog() {
             onChange={setTrackNum}
             numeric
           />
+          <M3OutlinedField
+            label="Disc #"
+            value={discNum}
+            onChange={setDiscNum}
+            numeric
+          />
         </div>
+
+        <label className="block space-y-1">
+          <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+            Lyrics (Plain or LRC)
+          </span>
+          <textarea
+            value={lyrics}
+            onChange={(e) => setLyrics(e.target.value)}
+            rows={4}
+            placeholder="Paste plain or synced [mm:ss.xx] LRC lyrics..."
+            className="w-full px-3.5 py-2.5 rounded-xl text-sm outline-none border border-[var(--outline-strong)] focus:border-[var(--accent)] transition-colors resize-y min-h-[96px]"
+            style={{ backgroundColor: "var(--surface-0)" }}
+          />
+        </label>
 
         <div className="pt-2 flex justify-end gap-3">
           <button

@@ -55,7 +55,7 @@ export function DuplicatesDialog() {
       setActiveTrackAlert(`Cannot delete '${title}' because it is currently playing.`);
       return;
     }
-    await deleteTrack(trackId, false);
+    await deleteTrack(trackId, true);
     await runScan();
   };
 
@@ -68,7 +68,7 @@ export function DuplicatesDialog() {
           skipped += 1;
           continue;
         }
-        await deleteTrack(cand.id, false);
+        await deleteTrack(cand.id, true);
       }
     }
     if (skipped > 0) {
@@ -171,7 +171,9 @@ export function DuplicatesDialog() {
                       >
                         {group.reason === "exact_hash"
                           ? "Exact Binary Hash"
-                          : "Metadata & Duration"}
+                          : group.reason === "size_duration"
+                            ? "Size & Duration"
+                            : "Metadata & Duration"}
                       </span>
                     </div>
 
@@ -282,7 +284,7 @@ export function DuplicatesDialog() {
           }}
         >
           <div
-            className="w-full max-w-sm rounded-[28px] p-6 space-y-4 shadow-2xl"
+            className="w-full max-w-sm rounded-[28px] p-6 space-y-4 shadow-2xl dialog-motion-enter"
             style={{
               backgroundColor: "var(--surface-2)",
               border: "1px solid var(--outline)",

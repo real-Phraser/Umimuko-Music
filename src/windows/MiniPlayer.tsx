@@ -1,133 +1,53 @@
 import { LogicalSize } from "@tauri-apps/api/dpi";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { api, isTauriRuntime, resolveArtworkUrl } from "../api/tauri";
+import { BouncingText } from "../components/BouncingText";
 import { Icon } from "../components/Icon";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useSettingsStore } from "../store/useSettingsStore";
 import { ThemeProvider } from "../theme/ThemeProvider";
-
-function splitArtists(raw: string): string[] {
-  const cleaned = raw.trim();
-  if (!cleaned) return [];
-  return cleaned
-    .split(/\s*(?:,|&|;|\/|\bfeat\.?\b|\bft\.?\b)\s*/i)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-function MiniBouncingText({
-  text,
-  className = "",
-  style,
-}: {
-  text: string;
-  className?: string;
-  style?: React.CSSProperties;
-}) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const textRef = useRef<HTMLSpanElement | null>(null);
-  const [overflowPx, setOverflowPx] = useState(0);
-  const [offsetPx, setOffsetPx] = useState(0);
-
-  useEffect(() => {
-    const measure = () => {
-      const container = containerRef.current;
-      const span = textRef.current;
-      if (!container || !span) return;
-      setOverflowPx(Math.max(0, span.scrollWidth - container.clientWidth));
-      setOffsetPx(0);
-    };
-    measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, [text]);
-
-  useEffect(() => {
-    if (overflowPx <= 1) return;
-    let cancelled = false;
-    let rafId = 0;
-    const durationMs = Math.min(30_000, Math.max(1000, (overflowPx / 24) * 1000));
-
-    const sleep = (ms: number) =>
-      new Promise<void>((resolve) => {
-        window.setTimeout(resolve, ms);
-      });
-
-    const animateTo = (from: number, to: number, dur: number) =>
-      new Promise<void>((resolve) => {
-        const start = performance.now();
-        const step = (now: number) => {
-          if (cancelled) return;
-          const t = Math.min(1, (now - start) / dur);
-          setOffsetPx(from + (to - from) * t);
-          if (t < 1) {
-            rafId = requestAnimationFrame(step);
-          } else {
-            resolve();
-          }
-        };
-        rafId = requestAnimationFrame(step);
-      });
-
-    void (async () => {
-      await sleep(1400);
-      while (!cancelled) {
-        await animateTo(0, overflowPx, durationMs);
-        if (cancelled) break;
-        await sleep(1100);
-        if (cancelled) break;
-        await animateTo(overflowPx, 0, durationMs);
-        if (cancelled) break;
-        await sleep(1400);
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(rafId);
-    };
-  }, [overflowPx]);
-
-  return (
-    <div ref={containerRef} className="w-full overflow-hidden flex justify-start">
-      <span
-        ref={textRef}
-        className={`inline-block whitespace-nowrap ${className}`}
-        style={{
-          ...style,
-          transform: overflowPx > 1 ? `translate3d(${-offsetPx}px, 0, 0)` : undefined,
-        }}
-      >
-        {text}
-      </span>
-    </div>
-  );
-}
+import { ArtistNames } from "../utils/libraryIndex";
 
 export function MiniPlayer() {
   const initPlayer = usePlayerStore((s) => s.init);
   const initSettings = useSettingsStore((s) => s.init);
 
-  const playback = usePlayerStore((s) => s.playback);
-  const queue = usePlayerStore((s) => s.queue);
+  const track = usePlayerStore((s) => s.playback.currentTrack);
+  const isPlaying = usePlayerStore((s) => s.playback.status === "playing");
+  const hasQueue = usePlayerStore((s) => s.queue.items.length > 0);
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
   const nextTrack = usePlayerStore((s) => s.nextTrack);
   const prevTrack = usePlayerStore((s) => s.prevTrack);
 
-  useEffect(() => {
-    // Ensure outer window surface outside the rounded pill stays transparent
-    document.documentElement.style.backgroundColor = "transparent";
-    document.body.style.backgroundColor = "transparent";
-    const rootEl = document.getElementById("root");
-    if (rootEl) rootEl.style.backgroundColor = "transparent";
+  const isLinux =
+    typeof navigator !== "undefined" &&
+    navigator.userAgent.toLowerCase().includes("linux");
+  const [appeared, setAppeared] = useState(isLinux);
 
+  useEffect(() => {
+    if (!isLinux) {
+      // Ensure outer window surface outside the rounded pill stays transparent
+      document.documentElement.style.backgroundColor = "transparent";
+      document.body.style.backgroundColor = "transparent";
+      const rootEl = document.getElementById("root");
+      if (rootEl) rootEl.style.backgroundColor = "transparent";
+      const raf = requestAnimationFrame(() => setAppeared(true));
+      if (isTauriRuntime()) {
+        void getCurrentWebviewWindow()
+          .setSize(new LogicalSize(448, 80))
+          .catch(() => {});
+      }
+      return () => cancelAnimationFrame(raf);
+    }
     if (isTauriRuntime()) {
       void getCurrentWebviewWindow()
-        .setSize(new LogicalSize(448, 80))
+        .setSize(new LogicalSize(448, 68))
         .catch(() => {});
     }
+  }, [isLinux]);
 
+  useEffect(() => {
     void initSettings();
     let cleanup: (() => void) | undefined;
     void initPlayer().then((fn) => {
@@ -138,24 +58,33 @@ export function MiniPlayer() {
     };
   }, [initPlayer, initSettings]);
 
-  const track = playback.currentTrack;
-  const isPlaying = playback.status === "playing";
-  const hasPrev = queue.items.length > 0;
-  const hasNext = queue.items.length > 0;
+  const hasPrev = hasQueue;
+  const hasNext = hasQueue;
   const coverUrl = resolveArtworkUrl(track?.artworkPath);
-  const artistText = track
-    ? (splitArtists(track.artist).join(" · ") || track.artist)
-    : "";
+  const artistText = track ? ArtistNames.format(track.artist, track.artist) : "";
 
   return (
     <ThemeProvider>
-      <div className="h-screen w-screen p-[6px] flex items-center justify-center bg-transparent select-none">
+      <div
+        className={`h-screen w-screen flex items-center justify-center select-none ${
+          isLinux ? "p-0" : "p-[6px] bg-transparent"
+        }`}
+        style={{
+          backgroundColor: isLinux ? "var(--surface-2)" : undefined,
+          opacity: appeared ? 1 : 0,
+          transition: isLinux ? undefined : "opacity 140ms ease",
+        }}
+      >
         {/* FloatingPlayer.kt: Surface(color = colors.surfaceVariant, shape = RoundedCornerShape(50), border = 1.dp outline@16%) */}
         <div
-          className="w-full h-full px-3 rounded-full flex items-center gap-[10px] overflow-hidden adaptive-transition"
+          className={`w-full h-full px-3 flex items-center gap-[10px] overflow-hidden adaptive-transition ${
+            isLinux ? "rounded-none" : "rounded-full"
+          }`}
           style={{
             backgroundColor: "var(--surface-2)",
-            border: "1px solid color-mix(in srgb, var(--outline-strong) 45%, transparent)",
+            border: isLinux
+              ? "1px solid var(--outline)"
+              : "1px solid color-mix(in srgb, var(--outline-strong) 45%, transparent)",
             color: "var(--text-primary)",
           }}
         >
@@ -202,12 +131,12 @@ export function MiniPlayer() {
               data-tauri-drag-region
               className="min-w-0 flex-1 flex flex-col gap-1 pointer-events-none"
             >
-              <MiniBouncingText
+              <BouncingText
                 text={track?.title ?? "Nothing playing"}
                 className="text-sm leading-5 font-semibold"
               />
               {artistText && (
-                <MiniBouncingText
+                <BouncingText
                   text={artistText}
                   className="text-[11px] leading-4 font-normal"
                   style={{ color: "var(--text-secondary)" }}

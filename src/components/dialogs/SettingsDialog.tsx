@@ -177,7 +177,6 @@ export function SettingsDialog() {
   const settings = useSettingsStore((s) => s.settings);
   const playbackRate = useSettingsStore((s) => s.playbackRate);
   const saveSettings = useSettingsStore((s) => s.saveSettings);
-  const setTheme = useSettingsStore((s) => s.setTheme);
   const addFolder = useSettingsStore((s) => s.addFolder);
   const removeFolder = useSettingsStore((s) => s.removeFolder);
   const updateEqualizer = useSettingsStore((s) => s.updateEqualizer);
@@ -191,22 +190,31 @@ export function SettingsDialog() {
   const [keyStatusMsg, setKeyStatusMsg] = useState<string | null>(null);
   const [cacheStatusMsg, setCacheStatusMsg] = useState<string | null>(null);
   const [showRomanized, setShowRomanized] = useState(getShowRomanizedPref);
-  const [curvePref, setCurvePref] = useState<"equal_power" | "linear">(() => {
-    try {
-      return localStorage.getItem("umimuko_crossfade_curve") === "linear"
-        ? "linear"
-        : "equal_power";
-    } catch {
-      return "equal_power";
-    }
-  });
-  const [selectedPresetId, setSelectedPresetId] = useState<string>(getStoredThemePresetId);
-  const [introEnabled, setIntroEnabled] = useState<boolean>(getStartupIntroEnabled);
+  const activeCurve: "equalPower" | "linear" =
+    settings.crossfade.curve === "linear" ? "linear" : "equalPower";
+  const [selectedPresetId, setSelectedPresetId] = useState<string>(
+    () => settings.themePreset || getStoredThemePresetId()
+  );
+  const [introEnabled, setIntroEnabled] = useState<boolean>(
+    () => settings.startupIntro ?? getStartupIntroEnabled()
+  );
   const [stats, setStats] = useState<ListeningStats | null>(null);
 
   useEffect(() => {
     setApiKeyInput(settings.spicyLyricsApiKey);
   }, [settings.spicyLyricsApiKey]);
+
+  useEffect(() => {
+    if (settings.themePreset) {
+      setSelectedPresetId(settings.themePreset);
+    }
+  }, [settings.themePreset]);
+
+  useEffect(() => {
+    if (typeof settings.startupIntro === "boolean") {
+      setIntroEnabled(settings.startupIntro);
+    }
+  }, [settings.startupIntro]);
 
   useEffect(() => {
     if (activeDialog === "settings" && activeTab === "stats") {
@@ -413,9 +421,11 @@ export function SettingsDialog() {
                     value={crossfadeSeconds}
                     onChange={(secs) => {
                       void updateCrossfade({
+                        ...settings.crossfade,
                         enabled: secs > 0.05,
                         durationMs: Math.round(secs * 1000),
                         gapless: secs <= 0.05,
+                        curve: activeCurve,
                       });
                     }}
                     ariaLabel="Crossfade Duration"
@@ -427,22 +437,20 @@ export function SettingsDialog() {
                     </span>
                     {(
                       [
-                        { id: "equal_power", label: "Equal-Power" },
+                        { id: "equalPower", label: "Equal-Power" },
                         { id: "linear", label: "Linear" },
                       ] as const
                     ).map((chip) => {
-                      const selected = curvePref === chip.id;
+                      const selected = activeCurve === chip.id;
                       return (
                         <button
                           key={chip.id}
                           type="button"
                           onClick={() => {
-                            setCurvePref(chip.id);
-                            try {
-                              localStorage.setItem("umimuko_crossfade_curve", chip.id);
-                            } catch {
-                              // ignore
-                            }
+                            void updateCrossfade({
+                              ...settings.crossfade,
+                              curve: chip.id,
+                            });
                           }}
                           className="h-8 px-3 rounded-lg text-sm font-medium cursor-pointer"
                           style={{
@@ -583,15 +591,16 @@ export function SettingsDialog() {
 
                   <div className="text-xs flex items-center gap-1.5">
                     <span style={{ color: "var(--text-secondary)" }}>Get a key at</span>
-                    <a
-                      href="https://developers.spicylyrics.org/"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="font-medium hover:underline"
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void api.openExternalUrl("https://developers.spicylyrics.org/")
+                      }
+                      className="font-medium hover:underline cursor-pointer bg-transparent border-0 p-0"
                       style={{ color: "var(--accent)" }}
                     >
                       https://developers.spicylyrics.org/
-                    </a>
+                    </button>
                   </div>
 
                   <div className="relative flex items-center">
@@ -700,10 +709,12 @@ export function SettingsDialog() {
                   <button
                     type="button"
                     onClick={() => {
-                      if (currentTrackId) {
-                        void refreshLyrics(currentTrackId);
-                      }
-                      setCacheStatusMsg("Lyrics cache cleared.");
+                      void api.clearLyricsCache().then(() => {
+                        if (currentTrackId) {
+                          void refreshLyrics(currentTrackId);
+                        }
+                        setCacheStatusMsg("Lyrics cache cleared.");
+                      });
                     }}
                     className="px-4 py-2 rounded-full text-xs font-semibold cursor-pointer shrink-0"
                     style={{
@@ -733,7 +744,8 @@ export function SettingsDialog() {
                           setStoredThemePresetId(preset.id);
                           void saveSettings({
                             ...settings,
-                            theme: preset.mode,
+                            themePreset: preset.id,
+                            theme: preset.id === "dynamic" ? settings.theme : preset.mode,
                             adaptiveAccent: preset.adaptive,
                           });
                         }}
@@ -788,13 +800,16 @@ export function SettingsDialog() {
                     </div>
                   </div>
                   <M3Switch
-                    checked={settings.theme === "system"}
+                    checked={settings.theme === "system" && selectedPresetId === "dynamic"}
                     onChange={(follow) => {
-                      if (follow) {
-                        setSelectedPresetId("dynamic");
-                        setStoredThemePresetId("dynamic");
-                      }
-                      void setTheme(follow ? "system" : "dark");
+                      setSelectedPresetId("dynamic");
+                      setStoredThemePresetId("dynamic");
+                      void saveSettings({
+                        ...settings,
+                        themePreset: "dynamic",
+                        adaptiveAccent: true,
+                        theme: follow ? "system" : "dark",
+                      });
                     }}
                     label="Follow System Dark/Light Mode"
                   />
@@ -812,6 +827,7 @@ export function SettingsDialog() {
                     onChange={(enabled) => {
                       setIntroEnabled(enabled);
                       setStartupIntroEnabled(enabled);
+                      void saveSettings({ ...settings, startupIntro: enabled });
                     }}
                     label="Startup Intro Animation"
                   />
@@ -978,11 +994,12 @@ export function SettingsDialog() {
                   </div>
                 </div>
 
-                <a
-                  href="https://github.com/real-Phraser/Umimuko-Music"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-2 text-sm font-medium hover:underline"
+                <button
+                  type="button"
+                  onClick={() =>
+                    void api.openExternalUrl("https://github.com/real-Phraser/Umimuko-Music")
+                  }
+                  className="inline-flex items-center gap-2 text-sm font-medium hover:underline cursor-pointer bg-transparent border-0 p-0"
                   style={{ color: "var(--accent)" }}
                 >
                   <TintedMaskIcon
@@ -991,7 +1008,7 @@ export function SettingsDialog() {
                     className="w-[18px] h-[18px] shrink-0"
                   />
                   <span>github.com/real-Phraser/Umimuko-Music</span>
-                </a>
+                </button>
 
                 <p className="text-xs pt-2" style={{ color: "var(--text-secondary)" }}>
                   Crafted with care by Phraser &amp; Contributors

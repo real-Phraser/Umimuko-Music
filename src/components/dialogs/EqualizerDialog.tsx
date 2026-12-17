@@ -325,23 +325,23 @@ export function EqualizerDialog() {
   const equalizer = useSettingsStore((s) => s.settings.equalizer);
   const crossfade = useSettingsStore((s) => s.settings.crossfade);
   const eqPresets = useSettingsStore((s) => s.eqPresets);
+  const playbackRate = useSettingsStore((s) => s.playbackRate);
   const updateEqualizer = useSettingsStore((s) => s.updateEqualizer);
   const applyEqPreset = useSettingsStore((s) => s.applyEqPreset);
   const saveEqPreset = useSettingsStore((s) => s.saveEqPreset);
+  const deleteEqPreset = useSettingsStore((s) => s.deleteEqPreset);
   const updateCrossfade = useSettingsStore((s) => s.updateCrossfade);
+  const setPlaybackRate = useSettingsStore((s) => s.setPlaybackRate);
 
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [newPresetName, setNewPresetName] = useState("");
-  const [curvePref, setCurvePref] = useState<"equal_power" | "linear">(() => {
-    try {
-      return localStorage.getItem("umimuko_crossfade_curve") === "linear"
-        ? "linear"
-        : "equal_power";
-    } catch {
-      return "equal_power";
-    }
-  });
+  const [presetError, setPresetError] = useState<string | null>(null);
+  const activeCustomPreset = eqPresets.find(
+    (p) => !p.builtIn && p.name === equalizer.presetName,
+  );
+  const activeCurve: "equalPower" | "linear" =
+    crossfade.curve === "linear" ? "linear" : "equalPower";
 
   useEffect(() => {
     if (activeDialog !== "equalizer") {
@@ -366,9 +366,14 @@ export function EqualizerDialog() {
     e.preventDefault();
     const name = newPresetName.trim();
     if (!name) return;
-    await saveEqPreset(name);
-    setNewPresetName("");
-    setSaveDialogOpen(false);
+    setPresetError(null);
+    try {
+      await saveEqPreset(name);
+      setNewPresetName("");
+      setSaveDialogOpen(false);
+    } catch (err) {
+      setPresetError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const crossfadeSeconds = crossfade.enabled ? crossfade.durationMs / 1000 : 0;
@@ -466,7 +471,8 @@ export function EqualizerDialog() {
               type="button"
               disabled={!equalizer.enabled}
               onClick={() => {
-                setNewPresetName("");
+                setNewPresetName(activeCustomPreset?.name ?? "");
+                setPresetError(null);
                 setSaveDialogOpen(true);
               }}
               className="h-10 px-5 rounded-full text-sm font-medium cursor-pointer disabled:opacity-45 transition-opacity hover:opacity-90"
@@ -477,6 +483,21 @@ export function EqualizerDialog() {
             >
               Save Preset
             </button>
+
+            {activeCustomPreset && (
+              <button
+                type="button"
+                disabled={!equalizer.enabled}
+                onClick={() => void deleteEqPreset(activeCustomPreset.id)}
+                className="h-10 px-4 rounded-full text-sm font-medium cursor-pointer hover:bg-[var(--surface-variant)] disabled:opacity-45 transition-colors"
+                style={{
+                  border: "1px solid var(--outline-strong)",
+                  color: "var(--danger)",
+                }}
+              >
+                Delete Preset
+              </button>
+            )}
 
             <button
               type="button"
@@ -546,6 +567,41 @@ export function EqualizerDialog() {
 
           <div className="h-px" style={{ backgroundColor: "var(--outline)" }} />
 
+          {/* Playback Speed (EqualizerDialog.kt lines 213-243) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5 text-base font-semibold">
+                <span>Playback Speed:</span>
+                <span className="font-bold tabular-nums" style={{ color: "var(--accent)" }}>
+                  {playbackRate.toFixed(2)}x
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={Math.abs(playbackRate - 1.0) < 0.01}
+                onClick={() => void setPlaybackRate(1.0)}
+                className="h-8 px-3 rounded-full text-xs font-medium cursor-pointer hover:bg-[var(--surface-variant)] disabled:opacity-45 transition-colors"
+                style={{
+                  border: "1px solid var(--outline-strong)",
+                  color: "var(--accent)",
+                }}
+              >
+                Reset 1.0x
+              </button>
+            </div>
+            <M3Slider
+              label="Playback Speed"
+              value={playbackRate}
+              min={0.5}
+              max={2.0}
+              step={0.05}
+              steps={29}
+              onChange={(rate) => void setPlaybackRate(rate)}
+            />
+          </div>
+
+          <div className="h-px" style={{ backgroundColor: "var(--outline)" }} />
+
           {/* Crossfade & Gapless (EqualizerDialog.kt lines 247-282) */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -562,22 +618,20 @@ export function EqualizerDialog() {
                 </span>
                 {(
                   [
-                    { id: "equal_power", label: "Equal-Power" },
+                    { id: "equalPower", label: "Equal-Power" },
                     { id: "linear", label: "Linear" },
                   ] as const
                 ).map((chip) => {
-                  const selected = curvePref === chip.id;
+                  const selected = activeCurve === chip.id;
                   return (
                     <button
                       key={chip.id}
                       type="button"
                       onClick={() => {
-                        setCurvePref(chip.id);
-                        try {
-                          localStorage.setItem("umimuko_crossfade_curve", chip.id);
-                        } catch {
-                          // ignore
-                        }
+                        void updateCrossfade({
+                          ...crossfade,
+                          curve: chip.id,
+                        });
                       }}
                       className="h-8 px-3 rounded-[8px] text-[13px] font-medium cursor-pointer transition-colors"
                       style={{
@@ -606,9 +660,11 @@ export function EqualizerDialog() {
               steps={23}
               onChange={(secs) => {
                 void updateCrossfade({
+                  ...crossfade,
                   enabled: secs > 0.05,
                   durationMs: Math.round(secs * 1000),
                   gapless: secs <= 0.05,
+                  curve: activeCurve,
                 });
               }}
             />
@@ -663,6 +719,11 @@ export function EqualizerDialog() {
                 }}
               />
             </label>
+            {presetError && (
+              <p className="text-xs font-medium" style={{ color: "var(--danger)" }}>
+                {presetError}
+              </p>
+            )}
             <div className="flex justify-end gap-2">
               <button
                 type="button"

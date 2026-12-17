@@ -9,6 +9,7 @@ import {
   useThemePresetId,
 } from "../theme/ThemeProvider";
 import { formatDuration } from "../utils/format";
+import { BouncingText } from "./BouncingText";
 import { Icon } from "./Icon";
 import { SpicyLyricsView } from "./lyrics/SpicyLyricsView";
 
@@ -102,14 +103,44 @@ function relativeLuminance([r, g, b]: [number, number, number]): number {
   return 0.2126 * norm[0] + 0.7152 * norm[1] + 0.0722 * norm[2];
 }
 
-/** AlbumTheme.kt fullPlayerColorScheme + ThemeManager.kt FullPlayerAmbientColors */
+function fullPlayerContrastRatio(
+  fg: [number, number, number],
+  bg: [number, number, number]
+): number {
+  const l1 = relativeLuminance(fg);
+  const l2 = relativeLuminance(bg);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+function contrastingTextRgb(bg: [number, number, number]): [number, number, number] {
+  return relativeLuminance(bg) > 0.179 ? [0, 0, 0] : [255, 255, 255];
+}
+
+function ensureFullPlayerContrast(
+  fg: [number, number, number],
+  backgrounds: Array<[number, number, number]>,
+  fallback: [number, number, number],
+  minRatio = 4.5
+): [number, number, number] {
+  if (backgrounds.every((bg) => fullPlayerContrastRatio(fg, bg) >= minRatio)) {
+    return fg;
+  }
+  for (let step = 1; step <= 20; step += 1) {
+    const candidate = lerpRgb(fg, fallback, step / 20);
+    if (backgrounds.every((bg) => fullPlayerContrastRatio(candidate, bg) >= minRatio)) {
+      return candidate;
+    }
+  }
+  return fallback;
+}
+
+/** AlbumTheme.kt fullPlayerColorScheme + ThemeManager.kt FullPlayerAmbientColors + WCAG contrast resolver */
 function computeFullPlayerPalette(
   accentHex: string | null | undefined,
   presetId: string
 ) {
   const fixed = getFixedPresetPalette(presetId);
   const ambientColors = resolveFullPlayerAmbientColors(accentHex, presetId);
-  const isDark = fixed ? fixed.mode === "dark" : true;
 
   const seedRgb = hexToRgb(accentHex) ?? [33, 102, 194]; // 0xFF2166C2
   const [h, s] = rgbToHsv(seedRgb[0], seedRgb[1], seedRgb[2]);
@@ -120,18 +151,16 @@ function computeFullPlayerPalette(
   const originalVariant = hsvToRgb(h, neutralSat, 0.17);
 
   // fullPlayerColorScheme: quieter muted ice-blue/accent blend (#B6C4DA -> primary 38%)
-  const fpPrimary: [number, number, number] = fixed
+  const rawPrimary: [number, number, number] = fixed
     ? hexToRgb(fixed.primary)!
     : lerpRgb([182, 196, 218], originalPrimary, 0.38);
-  const fpOnPrimary: [number, number, number] = fixed
-    ? hexToRgb(fixed.onPrimary)!
-    : relativeLuminance(fpPrimary) > 0.38
-      ? [15, 17, 23]
-      : [255, 255, 255];
+  const rawSecondary: [number, number, number] = fixed
+    ? hexToRgb(fixed.secondary)!
+    : rawPrimary;
   const fpContainer: [number, number, number] = fixed
     ? hexToRgb(fixed.container)!
     : lerpRgb([42, 48, 58], originalContainer, 0.3);
-  const fpOnContainer: [number, number, number] = fixed
+  const rawOnContainer: [number, number, number] = fixed
     ? hexToRgb(fixed.onContainer)!
     : relativeLuminance(fpContainer) > 0.4
       ? [20, 23, 30]
@@ -142,30 +171,51 @@ function computeFullPlayerPalette(
   const glowAccent = hexToRgb(ambientColors.glowAccent) ?? seedRgb;
   const variantRgb = fixed ? (hexToRgb(fixed.variant) ?? glowBase) : originalVariant;
 
-  const primaryGlowMin = lerpRgb(glowBase, glowAccent, 0.22);
-  const primaryGlowMax = lerpRgb(glowBase, glowAccent, 0.38);
+  const isDark = relativeLuminance(deepBg) < 0.5;
+  const backgrounds: Array<[number, number, number]> = [
+    deepBg,
+    lerpRgb(glowBase, glowAccent, 0.38),
+  ];
+  const idealOnBg: [number, number, number] = isDark ? [245, 247, 250] : [26, 28, 30];
+  const rawOnBg = fixed ? (hexToRgb(fixed.onSurface) ?? idealOnBg) : idealOnBg;
+  const rawOnVariant = fixed
+    ? (hexToRgb(fixed.onSurfaceVariant) ?? idealOnBg)
+    : lerpRgb(idealOnBg, deepBg, 0.28);
+
+  const safeOnBackground = ensureFullPlayerContrast(rawOnBg, backgrounds, idealOnBg, 4.5);
+  const safeOnSurfaceVariant = ensureFullPlayerContrast(
+    rawOnVariant,
+    backgrounds,
+    safeOnBackground,
+    4.5
+  );
+  const safePrimary = ensureFullPlayerContrast(rawPrimary, backgrounds, safeOnBackground, 4.5);
+  const safeOnPrimary = contrastingTextRgb(safePrimary);
+  const safeOnContainer = ensureFullPlayerContrast(
+    rawOnContainer,
+    [fpContainer],
+    contrastingTextRgb(fpContainer),
+    4.5
+  );
 
   const primaryWash = lerpRgb(glowBase, glowAccent, 0.32);
-  const secondaryWash = lerpRgb(glowBase, fpPrimary, 0.28);
+  const secondaryWash = lerpRgb(glowBase, rawSecondary, 0.28);
   const tertiaryWash = lerpRgb(deepBg, variantRgb, 0.26);
   const bridgeWash = lerpRgb(glowBase, glowAccent, 0.24);
 
   return {
     isDynamic: !fixed,
     isDark,
-    fpPrimary: rgbStr(fpPrimary),
-    fpOnPrimary: rgbStr(fpOnPrimary),
+    fpPrimary: rgbStr(safePrimary),
+    fpOnPrimary: rgbStr(safeOnPrimary),
     fpContainer: rgbStr(fpContainer),
     fpContainerAlpha85: rgbStr(fpContainer, 0.85),
-    fpOnContainer: rgbStr(fpOnContainer),
-    onBackground: fixed ? fixed.onSurface : "#F5F7FA",
-    onSurfaceVariant: fixed ? fixed.onSurfaceVariant : "rgba(245, 247, 250, 0.68)",
+    fpOnContainer: rgbStr(safeOnContainer),
+    onBackground: rgbStr(safeOnBackground),
+    onSurfaceVariant: rgbStr(safeOnSurfaceVariant),
     trackBg: isDark ? "rgba(245, 247, 250, 0.2)" : "rgba(32, 33, 36, 0.18)",
     deepBg: rgbStr(deepBg),
     glowBase: rgbStr(glowBase),
-    primaryGlowMin: rgbStr(primaryGlowMin, isDark ? 0.72 : 0.42),
-    primaryGlowMax: rgbStr(primaryGlowMax, isDark ? 0.92 : 0.6),
-    primaryGlowMaxMid: rgbStr(primaryGlowMax, isDark ? 0.44 : 0.25),
     scrim: `linear-gradient(180deg, ${rgbStr(deepBg, 0.52)} 0%, ${rgbStr(deepBg, 0.36)} 50%, ${rgbStr(deepBg, 0.58)} 100%)`,
     diagStart: rgbStr(lerpRgb(deepBg, glowBase, 0.75)),
     diagEnd: rgbStr(lerpRgb(deepBg, glowAccent, 0.16)),
@@ -178,101 +228,60 @@ function computeFullPlayerPalette(
     bridgeWash: rgbStr(bridgeWash, isDark ? 0.46 : 0.28),
     bridgeWashMid: rgbStr(bridgeWash, isDark ? 0.18 : 0.11),
     variantBg: rgbStr(variantRgb),
-    activeArtBg: rgbStr(fpPrimary, 0.18),
+    activeArtBg: rgbStr(safePrimary, 0.18),
   };
 }
 
-/** Port of BouncingText.kt: centers short text, smoothly bounces overflowing text back and forth. */
-function BouncingText({
-  text,
-  className = "",
-  style,
+function FullPlayerProgressBar({
+  duration,
+  hasTrack,
+  fpPrimary,
+  trackBg,
+  onBackground,
+  trackId,
 }: {
-  text: string;
-  className?: string;
-  style?: React.CSSProperties;
+  duration: number;
+  hasTrack: boolean;
+  fpPrimary: string;
+  trackBg: string;
+  onBackground: string;
+  trackId: string | null;
 }) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const textRef = useRef<HTMLSpanElement | null>(null);
-  const [overflowPx, setOverflowPx] = useState(0);
-  const [offsetPx, setOffsetPx] = useState(0);
+  const positionMs = usePlayerStore((s) => s.playback.positionMs);
+  const seek = usePlayerStore((s) => s.seek);
+  const [previewFraction, setPreviewFraction] = useState<number | null>(null);
 
   useEffect(() => {
-    const measure = () => {
-      const container = containerRef.current;
-      const span = textRef.current;
-      if (!container || !span) return;
-      const delta = Math.max(0, span.scrollWidth - container.clientWidth);
-      setOverflowPx(delta);
-      setOffsetPx(0);
-    };
-    measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, [text]);
+    setPreviewFraction(null);
+  }, [trackId]);
 
-  useEffect(() => {
-    if (overflowPx <= 1) return;
-    let cancelled = false;
-    let rafId = 0;
-    const durationMs = Math.min(30_000, Math.max(1000, (overflowPx / 24) * 1000));
-
-    const sleep = (ms: number) =>
-      new Promise<void>((resolve) => {
-        window.setTimeout(resolve, ms);
-      });
-
-    const animateTo = (from: number, to: number, dur: number) =>
-      new Promise<void>((resolve) => {
-        const start = performance.now();
-        const step = (now: number) => {
-          if (cancelled) return;
-          const t = Math.min(1, (now - start) / dur);
-          setOffsetPx(from + (to - from) * t);
-          if (t < 1) {
-            rafId = requestAnimationFrame(step);
-          } else {
-            resolve();
-          }
-        };
-        rafId = requestAnimationFrame(step);
-      });
-
-    void (async () => {
-      await sleep(1400);
-      while (!cancelled) {
-        await animateTo(0, overflowPx, durationMs);
-        if (cancelled) break;
-        await sleep(1100);
-        if (cancelled) break;
-        await animateTo(overflowPx, 0, durationMs);
-        if (cancelled) break;
-        await sleep(1400);
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(rafId);
-    };
-  }, [overflowPx]);
+  const currentPosMs =
+    previewFraction !== null ? Math.round(previewFraction * duration) : positionMs;
+  const seekFraction = duration > 0 ? positionMs / duration : 0;
 
   return (
-    <div
-      ref={containerRef}
-      className={`w-full overflow-hidden flex ${
-        overflowPx <= 1 ? "justify-center" : "justify-start"
-      }`}
-    >
+    <div className="flex items-center gap-2.5">
       <span
-        ref={textRef}
-        className={`inline-block whitespace-nowrap ${className}`}
-        style={{
-          ...style,
-          transform: overflowPx > 1 ? `translate3d(${-offsetPx}px, 0, 0)` : undefined,
-        }}
+        className="w-[44px] text-right text-[11px] font-medium tabular-nums shrink-0"
+        style={{ color: onBackground }}
       >
-        {text}
+        {formatDuration(currentPosMs)}
+      </span>
+      <CompactProgress
+        value={seekFraction}
+        enabled={hasTrack && duration > 0}
+        label="Playback position"
+        accentColor={fpPrimary}
+        trackColor={trackBg}
+        onPreview={setPreviewFraction}
+        onCommit={(f) => void seek(Math.round(f * duration))}
+        className="flex-1"
+      />
+      <span
+        className="w-[44px] text-[11px] font-medium tabular-nums shrink-0"
+        style={{ color: onBackground }}
+      >
+        {formatDuration(duration)}
       </span>
     </div>
   );
@@ -407,8 +416,18 @@ function CompactProgress({
 export function FullPlayer() {
   const fullPlayerOpen = usePlayerStore((s) => s.fullPlayerOpen);
   const fullPlayerTab = usePlayerStore((s) => s.fullPlayerTab);
-  const playback = usePlayerStore((s) => s.playback);
-  const queue = usePlayerStore((s) => s.queue);
+  const track = usePlayerStore((s) => s.playback.currentTrack);
+  const currentTrackId = usePlayerStore((s) => s.playback.currentTrackId);
+  const status = usePlayerStore((s) => s.playback.status);
+  const playbackDurationMs = usePlayerStore((s) => s.playback.durationMs);
+  const volume = usePlayerStore((s) => s.playback.volume);
+  const muted = usePlayerStore((s) => s.playback.muted);
+  const shuffle = usePlayerStore((s) => s.playback.shuffle);
+  const repeat = usePlayerStore((s) => s.playback.repeat);
+  const sleepTimerRemainingMs = usePlayerStore(
+    (s) => s.playback.sleepTimerRemainingMs
+  );
+  const hasQueue = usePlayerStore((s) => s.queue.items.length > 0);
 
   const setFullPlayerOpen = usePlayerStore((s) => s.setFullPlayerOpen);
   const setFullPlayerTab = usePlayerStore((s) => s.setFullPlayerTab);
@@ -416,7 +435,6 @@ export function FullPlayer() {
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
   const nextTrack = usePlayerStore((s) => s.nextTrack);
   const prevTrack = usePlayerStore((s) => s.prevTrack);
-  const seek = usePlayerStore((s) => s.seek);
   const setVolume = usePlayerStore((s) => s.setVolume);
   const toggleMute = usePlayerStore((s) => s.toggleMute);
   const toggleShuffle = usePlayerStore((s) => s.toggleShuffle);
@@ -429,7 +447,6 @@ export function FullPlayer() {
   const openDialog = useLibraryStore((s) => s.openDialog);
 
   const [showLyrics, setShowLyrics] = useState(false);
-  const [previewFraction, setPreviewFraction] = useState<number | null>(null);
   const [playlistMenuOpen, setPlaylistMenuOpen] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState("");
   const [isWide, setIsWide] = useState(
@@ -445,12 +462,7 @@ export function FullPlayer() {
   useEffect(() => {
     if (!fullPlayerOpen) return;
     setShowLyrics(fullPlayerTab === "lyrics");
-    setPreviewFraction(null);
   }, [fullPlayerOpen, fullPlayerTab]);
-
-  useEffect(() => {
-    setPreviewFraction(null);
-  }, [playback.currentTrackId]);
 
   useEffect(() => {
     if (!fullPlayerOpen) return;
@@ -471,7 +483,6 @@ export function FullPlayer() {
   }, [fullPlayerOpen, playlistMenuOpen, setFullPlayerOpen]);
 
   const presetId = useThemePresetId();
-  const track = playback.currentTrack;
   const palette = useMemo(
     () => computeFullPlayerPalette(track?.accentColor, presetId),
     [track?.accentColor, presetId]
@@ -479,15 +490,11 @@ export function FullPlayer() {
 
   if (!fullPlayerOpen) return null;
 
-  const isPlaying = playback.status === "playing";
-  const duration = playback.durationMs || track?.durationMs || 0;
-  const currentPosMs =
-    previewFraction !== null ? Math.round(previewFraction * duration) : playback.positionMs;
-  const seekFraction = duration > 0 ? playback.positionMs / duration : 0;
-  const effectiveVolume = playback.muted ? 0 : playback.volume;
+  const isPlaying = status === "playing";
+  const duration = playbackDurationMs || track?.durationMs || 0;
+  const effectiveVolume = muted ? 0 : volume;
   const volumePct = Math.round(effectiveVolume * 100);
   const coverUrl = resolveArtworkUrl(track?.artworkPath);
-  const hasQueue = queue.items.length > 0;
   const artistDisplay = track ? track.artist || "Unknown artist" : "";
 
   const handleToggleLyrics = () => {
@@ -525,17 +532,20 @@ export function FullPlayer() {
     <div className="w-full max-w-[680px] mx-auto flex flex-col items-center gap-1">
       <BouncingText
         text={track?.title ?? "Pick something to play"}
+        centered
         className="text-[28px] leading-[36px] font-bold"
         style={{ color: palette.onBackground }}
       />
       <BouncingText
         text={artistDisplay}
+        centered
         className="text-base leading-6 font-normal"
         style={{ color: palette.onBackground }}
       />
       {track?.album && (
         <BouncingText
           text={track.album}
+          centered
           className="text-sm leading-5 font-normal"
           style={{ color: palette.onSurfaceVariant }}
         />
@@ -545,31 +555,14 @@ export function FullPlayer() {
 
   const renderScrubberAndControls = () => (
     <div className="w-full flex flex-col">
-      {/* Seek Bar */}
-      <div className="flex items-center gap-2.5">
-        <span
-          className="w-[44px] text-right text-[11px] font-medium tabular-nums shrink-0"
-          style={{ color: palette.onBackground }}
-        >
-          {formatDuration(currentPosMs)}
-        </span>
-        <CompactProgress
-          value={seekFraction}
-          enabled={Boolean(track) && duration > 0}
-          label="Playback position"
-          accentColor={palette.fpPrimary}
-          trackColor={palette.trackBg}
-          onPreview={setPreviewFraction}
-          onCommit={(f) => void seek(Math.round(f * duration))}
-          className="flex-1"
-        />
-        <span
-          className="w-[44px] text-[11px] font-medium tabular-nums shrink-0"
-          style={{ color: palette.onBackground }}
-        >
-          {formatDuration(duration)}
-        </span>
-      </div>
+      <FullPlayerProgressBar
+        duration={duration}
+        hasTrack={Boolean(track)}
+        fpPrimary={palette.fpPrimary}
+        trackBg={palette.trackBg}
+        onBackground={palette.onBackground}
+        trackId={currentTrackId}
+      />
 
       {/* Transport Row: Box { CenterStart, Center, CenterEnd } */}
       <div className="relative h-[72px] w-full flex items-center justify-between">
@@ -579,15 +572,15 @@ export function FullPlayer() {
             type="button"
             disabled={!track}
             onClick={() => void toggleShuffle()}
-            className="w-12 h-12 rounded-full flex items-center justify-center hover:bg-white/10 disabled:opacity-38 cursor-pointer"
+            className={`w-12 h-12 rounded-full flex items-center justify-center ${palette.isDark ? "hover:bg-white/10" : "hover:bg-black/10"} disabled:opacity-38 cursor-pointer`}
             style={{
-              color: playback.shuffle ? palette.fpPrimary : palette.onBackground,
+              color: shuffle ? palette.fpPrimary : palette.onBackground,
             }}
-            title={playback.shuffle ? "Shuffle on" : "Shuffle off"}
+            title={shuffle ? "Shuffle on" : "Shuffle off"}
           >
             <span className="relative w-9 h-9 flex items-center justify-center">
               <Icon name="shuffle" size={24} />
-              {playback.shuffle && (
+              {shuffle && (
                 <span
                   className="absolute bottom-[1px] w-1 h-1 rounded-full"
                   style={{ backgroundColor: palette.fpPrimary }}
@@ -600,19 +593,19 @@ export function FullPlayer() {
             type="button"
             disabled={!track}
             onClick={() => void cycleRepeat()}
-            className="w-12 h-12 rounded-full flex items-center justify-center hover:bg-white/10 disabled:opacity-38 cursor-pointer"
+            className={`w-12 h-12 rounded-full flex items-center justify-center ${palette.isDark ? "hover:bg-white/10" : "hover:bg-black/10"} disabled:opacity-38 cursor-pointer`}
             style={{
               color:
-                playback.repeat !== "off" ? palette.fpPrimary : palette.onBackground,
+                repeat !== "off" ? palette.fpPrimary : palette.onBackground,
             }}
-            title={`Repeat ${playback.repeat}`}
+            title={`Repeat ${repeat}`}
           >
             <span className="relative w-9 h-9 flex items-center justify-center">
               <Icon
-                name={playback.repeat === "one" ? "repeat_one" : "repeat"}
+                name={repeat === "one" ? "repeat_one" : "repeat"}
                 size={24}
               />
-              {playback.repeat !== "off" && (
+              {repeat !== "off" && (
                 <span
                   className="absolute bottom-[1px] w-1 h-1 rounded-full"
                   style={{ backgroundColor: palette.fpPrimary }}
@@ -625,7 +618,7 @@ export function FullPlayer() {
             type="button"
             disabled={!track}
             onClick={() => track && void toggleLike(track.id)}
-            className="w-12 h-12 rounded-full flex items-center justify-center hover:bg-white/10 disabled:opacity-38 cursor-pointer"
+            className={`w-12 h-12 rounded-full flex items-center justify-center ${palette.isDark ? "hover:bg-white/10" : "hover:bg-black/10"} disabled:opacity-38 cursor-pointer`}
             style={{
               color: track?.liked ? palette.fpPrimary : palette.onBackground,
             }}
@@ -641,7 +634,7 @@ export function FullPlayer() {
             type="button"
             disabled={!hasQueue}
             onClick={() => void prevTrack()}
-            className="w-12 h-12 rounded-full flex items-center justify-center hover:bg-white/10 disabled:opacity-38 cursor-pointer"
+            className={`w-12 h-12 rounded-full flex items-center justify-center ${palette.isDark ? "hover:bg-white/10" : "hover:bg-black/10"} disabled:opacity-38 cursor-pointer`}
             style={{ color: palette.onBackground }}
             title="Previous track"
           >
@@ -666,7 +659,7 @@ export function FullPlayer() {
             type="button"
             disabled={!hasQueue}
             onClick={() => void nextTrack()}
-            className="w-12 h-12 rounded-full flex items-center justify-center hover:bg-white/10 disabled:opacity-38 cursor-pointer"
+            className={`w-12 h-12 rounded-full flex items-center justify-center ${palette.isDark ? "hover:bg-white/10" : "hover:bg-black/10"} disabled:opacity-38 cursor-pointer`}
             style={{ color: palette.onBackground }}
             title="Next track"
           >
@@ -684,7 +677,7 @@ export function FullPlayer() {
                 e.stopPropagation();
                 setPlaylistMenuOpen((v) => !v);
               }}
-              className="w-12 h-12 rounded-full flex items-center justify-center hover:bg-white/10 disabled:opacity-38 cursor-pointer"
+              className={`w-12 h-12 rounded-full flex items-center justify-center ${palette.isDark ? "hover:bg-white/10" : "hover:bg-black/10"} disabled:opacity-38 cursor-pointer`}
               style={{ color: palette.onBackground }}
               title="Add to playlist"
             >
@@ -761,7 +754,7 @@ export function FullPlayer() {
             )}
           </div>
 
-          {playback.sleepTimerRemainingMs !== null ? (
+          {sleepTimerRemainingMs !== null ? (
             <button
               type="button"
               onClick={() => openDialog("sleepTimer")}
@@ -773,13 +766,13 @@ export function FullPlayer() {
               title="Sleep timer"
             >
               <Icon name="timer" size={16} style={{ color: palette.fpPrimary }} />
-              <span>{formatDuration(playback.sleepTimerRemainingMs)}</span>
+              <span>{formatDuration(sleepTimerRemainingMs)}</span>
             </button>
           ) : (
             <button
               type="button"
               onClick={() => openDialog("sleepTimer")}
-              className="w-12 h-12 rounded-full flex items-center justify-center hover:bg-white/10 cursor-pointer"
+              className={`w-12 h-12 rounded-full flex items-center justify-center ${palette.isDark ? "hover:bg-white/10" : "hover:bg-black/10"} cursor-pointer`}
               style={{ color: palette.onBackground }}
               title="Sleep timer"
             >
@@ -790,7 +783,7 @@ export function FullPlayer() {
           <button
             type="button"
             onClick={() => setQueueDrawerOpen(true)}
-            className="w-12 h-12 rounded-full flex items-center justify-center hover:bg-white/10 cursor-pointer"
+            className={`w-12 h-12 rounded-full flex items-center justify-center ${palette.isDark ? "hover:bg-white/10" : "hover:bg-black/10"} cursor-pointer`}
             style={{ color: palette.onBackground }}
             title="Playback queue"
           >
@@ -806,7 +799,7 @@ export function FullPlayer() {
           onClick={() => void toggleMute()}
           className="w-[44px] flex items-center justify-end cursor-pointer"
           style={{ color: palette.onSurfaceVariant }}
-          title={playback.muted ? "Unmute" : "Mute"}
+          title={muted ? "Unmute" : "Mute"}
         >
           <Icon name={volumePct === 0 ? "muted" : "volume"} size={18} />
         </button>
@@ -847,34 +840,36 @@ export function FullPlayer() {
       }}
     >
       <style>{`
-        @keyframes fp-ambient-pulse {
+        @keyframes fp-cover-drift {
           0% {
-            opacity: 0.35;
-            transform: scale(0.95);
+            transform: translate3d(-4%, -2%, 0) scale(1.68);
           }
           100% {
-            opacity: 0.95;
-            transform: scale(1.08);
+            transform: translate3d(4%, 2.5%, 0) scale(1.76);
           }
         }
-        @keyframes fp-ambient-drift-a {
+        @keyframes fp-ellipse-1 {
           0% {
-            opacity: 0.78;
-            transform: translate3d(-2%, -2%, 0) scale(1);
+            transform: translate3d(-6%, -5%, 0) scale(1);
           }
           100% {
-            opacity: 1;
-            transform: translate3d(2.5%, 2%, 0) scale(1.06);
+            transform: translate3d(6%, 5%, 0) scale(1.06);
           }
         }
-        @keyframes fp-ambient-drift-b {
+        @keyframes fp-ellipse-2 {
           0% {
-            opacity: 0.72;
-            transform: translate3d(2%, 1.5%, 0) scale(1.04);
+            transform: translate3d(6%, 4%, 0) scale(1.04);
           }
           100% {
-            opacity: 0.96;
-            transform: translate3d(-2.5%, -2%, 0) scale(0.98);
+            transform: translate3d(-6%, -4%, 0) scale(0.98);
+          }
+        }
+        @keyframes fp-ellipse-3 {
+          0% {
+            transform: translate3d(-5%, 5%, 0) scale(1.02);
+          }
+          100% {
+            transform: translate3d(5%, -5%, 0) scale(1.05);
           }
         }
       `}</style>
@@ -887,15 +882,17 @@ export function FullPlayer() {
         }}
       />
 
-      {/* Blurred, zoomed album cover texture + protective scrim (dynamic preset only) */}
+      {/* Blurred, zoomed, drifting album cover texture + protective scrim (dynamic preset only) */}
       {palette.isDynamic && coverUrl && (
         <>
           <div
-            className="absolute inset-0 pointer-events-none scale-[1.68] blur-[96px] opacity-[0.28]"
+            className="absolute inset-0 pointer-events-none blur-[96px] opacity-[0.28]"
             style={{
               backgroundImage: `url("${coverUrl}")`,
               backgroundSize: "cover",
               backgroundPosition: "center",
+              animation: "fp-cover-drift 21s cubic-bezier(0.4, 0, 0.2, 1) infinite alternate",
+              willChange: "transform",
             }}
           />
           <div
@@ -905,43 +902,37 @@ export function FullPlayer() {
         </>
       )}
 
-      {/* Animated radial ambient glow (1-to-1 port of FullPlayerScreen.kt ambientPulse) */}
+      {/* 4 drifting elliptical ambient color washes (13s / 17s / 21s) matching FullPlayerScreen.kt */}
       <div
         className="absolute inset-0 pointer-events-none"
         style={{
-          background: `radial-gradient(circle at 50% 45%, ${palette.primaryGlowMin} 0%, transparent 72%)`,
+          background: `radial-gradient(ellipse 92% 48% at 22% 24%, ${palette.primaryWash} 0%, ${palette.primaryWashMid} 45%, transparent 100%)`,
+          animation: "fp-ellipse-1 13s cubic-bezier(0.4, 0, 0.2, 1) infinite alternate",
+          willChange: "transform",
         }}
       />
       <div
         className="absolute inset-0 pointer-events-none"
         style={{
-          background: `radial-gradient(circle at 50% 45%, ${palette.primaryGlowMax} 0%, ${palette.primaryGlowMaxMid} 42%, transparent 75%)`,
-          animation: "fp-ambient-pulse 4s cubic-bezier(0.4, 0, 0.2, 1) infinite alternate",
-          willChange: "transform, opacity",
-        }}
-      />
-
-      {/* Overlapping drifting elliptical ambient color washes */}
-      <div
-        className="absolute inset-0 pointer-events-none"
-        style={{
-          background: [
-            `radial-gradient(ellipse 92% 48% at 22% 24%, ${palette.primaryWash} 0%, ${palette.primaryWashMid} 45%, transparent 100%)`,
-            `radial-gradient(ellipse 88% 52% at 78% 74%, ${palette.secondaryWash} 0%, ${palette.secondaryWashMid} 45%, transparent 100%)`,
-          ].join(", "),
-          animation: "fp-ambient-drift-a 9s ease-in-out infinite alternate",
-          willChange: "transform, opacity",
+          background: `radial-gradient(ellipse 88% 52% at 78% 74%, ${palette.secondaryWash} 0%, ${palette.secondaryWashMid} 45%, transparent 100%)`,
+          animation: "fp-ellipse-2 17s cubic-bezier(0.4, 0, 0.2, 1) infinite alternate",
+          willChange: "transform",
         }}
       />
       <div
         className="absolute inset-0 pointer-events-none"
         style={{
-          background: [
-            `radial-gradient(ellipse 75% 44% at 72% 22%, ${palette.tertiaryWash} 0%, ${palette.tertiaryWashMid} 45%, transparent 100%)`,
-            `radial-gradient(ellipse 90% 42% at 30% 76%, ${palette.bridgeWash} 0%, ${palette.bridgeWashMid} 45%, transparent 100%)`,
-          ].join(", "),
-          animation: "fp-ambient-drift-b 12s ease-in-out infinite alternate",
-          willChange: "transform, opacity",
+          background: `radial-gradient(ellipse 75% 44% at 72% 22%, ${palette.tertiaryWash} 0%, ${palette.tertiaryWashMid} 45%, transparent 100%)`,
+          animation: "fp-ellipse-3 21s cubic-bezier(0.4, 0, 0.2, 1) infinite alternate",
+          willChange: "transform",
+        }}
+      />
+      <div
+        className="absolute inset-0 pointer-events-none"
+        style={{
+          background: `radial-gradient(ellipse 90% 42% at 30% 76%, ${palette.bridgeWash} 0%, ${palette.bridgeWashMid} 45%, transparent 100%)`,
+          animation: "fp-ellipse-2 17s cubic-bezier(0.4, 0, 0.2, 1) infinite alternate-reverse",
+          willChange: "transform",
         }}
       />
 
@@ -953,6 +944,7 @@ export function FullPlayer() {
             src={appIconUrl}
             alt="Umimuko Music"
             className="w-9 h-9 object-contain shrink-0"
+            style={{ filter: palette.isDark ? "none" : "brightness(0)" }}
             draggable={false}
           />
           <div className="w-3" />
@@ -967,7 +959,7 @@ export function FullPlayer() {
           <button
             type="button"
             onClick={handleToggleLyrics}
-            className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-white/10 cursor-pointer"
+            className={`w-10 h-10 rounded-full flex items-center justify-center ${palette.isDark ? "hover:bg-white/10" : "hover:bg-black/10"} cursor-pointer`}
             style={{
               color: showLyrics ? palette.fpPrimary : palette.onBackground,
             }}
@@ -982,7 +974,7 @@ export function FullPlayer() {
           <button
             type="button"
             onClick={() => setFullPlayerOpen(false)}
-            className="px-3 py-2 rounded-full flex items-center gap-2 text-sm font-medium hover:bg-white/10 cursor-pointer"
+            className={`px-3 py-2 rounded-full flex items-center gap-2 text-sm font-medium ${palette.isDark ? "hover:bg-white/10" : "hover:bg-black/10"} cursor-pointer`}
             style={{ color: palette.fpPrimary }}
           >
             <Icon name="collapse" size={24} />

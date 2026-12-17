@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { api } from "../api/tauri";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useSettingsStore } from "../store/useSettingsStore";
 
@@ -43,6 +44,8 @@ interface FixedPresetPalette {
   mode: "dark" | "light";
   primary: string;
   onPrimary: string;
+  secondary: string;
+  onSecondary: string;
   container: string;
   onContainer: string;
   background: string;
@@ -59,6 +62,8 @@ const FIXED_PRESET_PALETTES: Record<string, FixedPresetPalette> = {
     mode: "dark",
     primary: "#4DA3FF",
     onPrimary: "#000000",
+    secondary: "#68B4FF",
+    onSecondary: "#000000",
     container: "#162B44",
     onContainer: "#D6E4FF",
     background: "#000000",
@@ -73,6 +78,8 @@ const FIXED_PRESET_PALETTES: Record<string, FixedPresetPalette> = {
     mode: "dark",
     primary: "#88C0D0",
     onPrimary: "#1D262F",
+    secondary: "#81A1C1",
+    onSecondary: "#1D262F",
     container: "#434C5E",
     onContainer: "#ECEFF4",
     background: "#242933",
@@ -87,6 +94,8 @@ const FIXED_PRESET_PALETTES: Record<string, FixedPresetPalette> = {
     mode: "dark",
     primary: "#BD93F9",
     onPrimary: "#191A21",
+    secondary: "#FF79C6",
+    onSecondary: "#191A21",
     container: "#49366D",
     onContainer: "#F8F8F2",
     background: "#1E1F29",
@@ -101,6 +110,8 @@ const FIXED_PRESET_PALETTES: Record<string, FixedPresetPalette> = {
     mode: "dark",
     primary: "#EBBCBA",
     onPrimary: "#191724",
+    secondary: "#9CCFD8",
+    onSecondary: "#191724",
     container: "#463A47",
     onContainer: "#E0DEF4",
     background: "#191724",
@@ -115,6 +126,8 @@ const FIXED_PRESET_PALETTES: Record<string, FixedPresetPalette> = {
     mode: "dark",
     primary: "#FF71CE",
     onPrimary: "#000000",
+    secondary: "#01CDFE",
+    onSecondary: "#000000",
     container: "#5A1C49",
     onContainer: "#FFD3F2",
     background: "#140B24",
@@ -129,6 +142,8 @@ const FIXED_PRESET_PALETTES: Record<string, FixedPresetPalette> = {
     mode: "dark",
     primary: "#CBA6F7",
     onPrimary: "#11111B",
+    secondary: "#F5C2E7",
+    onSecondary: "#11111B",
     container: "#473663",
     onContainer: "#CDD6F4",
     background: "#181825",
@@ -143,6 +158,8 @@ const FIXED_PRESET_PALETTES: Record<string, FixedPresetPalette> = {
     mode: "light",
     primary: "#1A73E8",
     onPrimary: "#FFFFFF",
+    secondary: "#185ABC",
+    onSecondary: "#FFFFFF",
     container: "#D3E3FD",
     onContainer: "#041E49",
     background: "#F8F9FA",
@@ -416,10 +433,12 @@ export function useThemePresetId(): string {
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const theme = useSettingsStore((s) => s.settings.theme);
+  const settingsPresetId = useSettingsStore((s) => s.settings.themePreset);
   const adaptiveAccent = useSettingsStore((s) => s.settings.adaptiveAccent);
   const trackAccent = usePlayerStore((s) => s.playback.currentTrack?.accentColor ?? null);
   const [resolvedMode, setResolvedMode] = useState<"dark" | "light">("dark");
-  const presetId = useThemePresetId();
+  const localPresetId = useThemePresetId();
+  const presetId = settingsPresetId || localPresetId || "dynamic";
 
   // Resolve light/dark mode
   useEffect(() => {
@@ -429,8 +448,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       setResolvedMode(mode);
     };
 
-    const fixed = FIXED_PRESET_PALETTES[presetId];
-    if (fixed && !adaptiveAccent) {
+    const fixed = presetId !== "dynamic" ? FIXED_PRESET_PALETTES[presetId] : undefined;
+    if (fixed) {
       apply(fixed.mode);
       return;
     }
@@ -443,16 +462,18 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       return () => mq.removeEventListener("change", listener);
     }
     apply(theme);
-  }, [theme, presetId, adaptiveAccent]);
+  }, [theme, presetId]);
 
   // Apply ThemePreset.kt fixed palette or AlbumTheme.kt dynamic tonal palette
   useEffect(() => {
     const root = document.documentElement;
-    const fixed = !adaptiveAccent ? FIXED_PRESET_PALETTES[presetId] : undefined;
+    const fixed = presetId !== "dynamic" ? FIXED_PRESET_PALETTES[presetId] : undefined;
 
     let isDark: boolean;
     let primary: Rgb;
     let onPrimary: Rgb;
+    let secondary: Rgb;
+    let onSecondary: Rgb;
     let container: Rgb;
     let onContainer: Rgb;
     let background: Rgb;
@@ -469,6 +490,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       isDark = fixed.mode === "dark";
       primary = hexToRgb(fixed.primary)!;
       onPrimary = hexToRgb(fixed.onPrimary)!;
+      secondary = hexToRgb(fixed.secondary)!;
+      onSecondary = hexToRgb(fixed.onSecondary)!;
       container = hexToRgb(fixed.container)!;
       onContainer = hexToRgb(fixed.onContainer)!;
       background = hexToRgb(fixed.background)!;
@@ -499,6 +522,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         isDark ? Math.min(sat, 0.45) : Math.min(sat, 0.75),
         isDark ? 0.98 : 0.43
       );
+      secondary = tone(
+        isDark ? Math.min(sat, 0.36) : Math.min(sat, 0.65),
+        isDark ? 0.90 : 0.52
+      );
       background = tone(neutralSat, isDark ? 0.075 : 0.99);
       surface = tone(neutralSat, isDark ? 0.11 : 0.97);
       variant = tone(neutralSat, isDark ? 0.17 : 0.91);
@@ -509,6 +536,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       surface4 = tone(neutralSat, isDark ? 0.28 : 0.80);
 
       onPrimary = contrastingText(primary);
+      onSecondary = contrastingText(secondary);
       onContainer = contrastingText(container);
       onSurface = contrastingText(surface);
       const onVariantContrast = contrastingText(variant);
@@ -523,6 +551,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     root.style.setProperty("--accent", rgbToHex(primary));
     root.style.setProperty("--accent-rgb", `${primary[0]}, ${primary[1]}, ${primary[2]}`);
     root.style.setProperty("--on-accent", rgbToHex(onPrimary));
+    root.style.setProperty("--secondary", rgbToHex(secondary));
+    root.style.setProperty("--on-secondary", rgbToHex(onSecondary));
     root.style.setProperty("--accent-container", rgbToHex(container));
     root.style.setProperty("--on-accent-container", rgbToHex(onContainer));
 
@@ -546,6 +576,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     root.style.setProperty("--bar-secondary", rgbToHex(barSecondary));
     root.style.setProperty("--bar-accent", rgbToHex(barAccent));
     root.style.setProperty("--player-glass", rgbToHex(variant));
+
+    void api.setWindowTheme(isDark, rgbToHex(background), rgbToHex(onSurface));
   }, [adaptiveAccent, trackAccent, resolvedMode, presetId]);
 
   return <>{children}</>;
