@@ -7,6 +7,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { createPortal } from "react-dom";
 import { useLibraryStore } from "../store/useLibraryStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useSettingsStore } from "../store/useSettingsStore";
@@ -228,7 +229,8 @@ function ShelfCard({
   entranceDelayMs: number;
   animateEntrance: boolean;
 }) {
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
   const playTrack = usePlayerStore((s) => s.playTrack);
   const enqueueTracks = usePlayerStore((s) => s.enqueueTracks);
   const toggleHomePin = useLibraryStore((s) => s.toggleHomePin);
@@ -236,40 +238,75 @@ function ShelfCard({
   const entrance = useEntranceProps(entranceKey, entranceDelayMs, animateEntrance);
   const isPinned = item.pinIndex >= 0;
 
+  const openMenuAt = useCallback((anchorX: number, anchorY: number) => {
+    const menuWidth = 192;
+    const menuHeight = isPinned ? 260 : 185;
+    const left = Math.max(8, Math.min(anchorX - menuWidth, window.innerWidth - menuWidth - 8));
+    const top =
+      anchorY + menuHeight > window.innerHeight - 12
+        ? Math.max(8, anchorY - menuHeight)
+        : Math.max(8, anchorY);
+    setMenuPos({ left, top });
+  }, [isPinned]);
+
+  useEffect(() => {
+    if (!menuPos) return;
+    const close = () => setMenuPos(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [menuPos]);
+
   return (
     <div
       onClick={onOpen}
       onContextMenu={(e) => {
         e.preventDefault();
-        setMenuOpen(true);
+        openMenuAt(e.clientX + 192, e.clientY);
       }}
       onAnimationEnd={entrance.onAnimationEnd}
-      className={`group relative w-[176px] shrink-0 rounded-[20px] p-3 flex flex-col items-center gap-[7px] cursor-pointer transition-colors hover:brightness-105 ${entrance.className}`}
+      className={`m3-card group relative w-[176px] shrink-0 rounded-[20px] p-3 flex flex-col items-center gap-[7px] cursor-pointer ${entrance.className}`}
       style={{ backgroundColor: "var(--surface-1)", ...entrance.style }}
     >
       <div className="relative w-full h-[124px] flex items-center justify-center">
-        <Artwork
-          artworkPath={item.artworkPath}
-          accentColor={item.accentColor}
-          alt={item.title}
-          size="lg"
-          rounded="rounded-[31px]"
-          className="!w-[124px] !h-[124px]"
-        />
+        <div className="overflow-hidden rounded-[31px]">
+          <Artwork
+            artworkPath={item.artworkPath}
+            accentColor={item.accentColor}
+            alt={item.title}
+            size="lg"
+            rounded="rounded-[31px]"
+            className="m3-card-art !w-[124px] !h-[124px]"
+          />
+        </div>
 
         {/* Top-right more menu (HomeScreen.kt line 282: 28dp) */}
         <button
+          ref={moreBtnRef}
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            setMenuOpen((v) => !v);
+            if (menuPos) {
+              setMenuPos(null);
+            } else {
+              const rect = e.currentTarget.getBoundingClientRect();
+              openMenuAt(rect.right, rect.bottom + 4);
+            }
           }}
-          className="absolute right-0 top-0 w-7 h-7 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer"
+          className="m3-icon-btn absolute right-0 top-0 w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
           style={{ color: "var(--text-primary)" }}
           aria-label="Options"
           title="Options"
         >
-          <Icon name="more" size={20} />
+          <Icon name="more" size={20} className="relative z-10" />
         </button>
 
         {/* Bottom-right circular accent Play button (HomeScreen.kt line 285: 32dp) */}
@@ -293,96 +330,101 @@ function ShelfCard({
           <Icon name="play" size={20} />
         </button>
 
-        {menuOpen && (
-          <>
-            <div
-              className="fixed inset-0 z-30"
-              onClick={(e) => {
-                e.stopPropagation();
-                setMenuOpen(false);
-              }}
-            />
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="absolute right-0 top-8 z-40 w-48 py-1.5 rounded-xl shadow-2xl border"
-              style={{
-                backgroundColor: "var(--surface-3)",
-                borderColor: "var(--outline)",
-                boxShadow: "var(--shadow-elevated)",
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onOpen();
+        {menuPos &&
+          typeof document !== "undefined" &&
+          createPortal(
+            <>
+              <div
+                className="fixed inset-0 z-50"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenuPos(null);
                 }}
-                className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-              >
-                Open {item.type}
-              </button>
-              <button
-                type="button"
-                disabled={item.trackIds.length === 0}
-                onClick={() => {
-                  void enqueueTracks(item.trackIds, true);
-                  setMenuOpen(false);
+              />
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="m3-menu-pop fixed z-[60] w-48 py-1.5 rounded-xl shadow-2xl border"
+                style={{
+                  left: menuPos.left,
+                  top: menuPos.top,
+                  backgroundColor: "var(--surface-3)",
+                  borderColor: "var(--outline)",
+                  boxShadow: "var(--shadow-elevated)",
                 }}
-                className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium hover:bg-[var(--surface-variant)] disabled:opacity-38 cursor-pointer transition-colors"
               >
-                Play next
-              </button>
-              <button
-                type="button"
-                disabled={item.trackIds.length === 0}
-                onClick={() => {
-                  void enqueueTracks(item.trackIds, false);
-                  setMenuOpen(false);
-                }}
-                className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium hover:bg-[var(--surface-variant)] disabled:opacity-38 cursor-pointer transition-colors"
-              >
-                Add to queue
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  void toggleHomePin(item.type, item.rawId);
-                  setMenuOpen(false);
-                }}
-                className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium flex items-center gap-3 hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-              >
-                <Icon name={isPinned ? "unpin" : "pin"} size={18} />
-                <span>{isPinned ? "Unpin from Home" : "Pin to Home"}</span>
-              </button>
-              {isPinned && (
-                <>
-                  <button
-                    type="button"
-                    disabled={item.pinIndex <= 0}
-                    onClick={() => {
-                      void moveHomePin(item.type, item.rawId, -1);
-                      setMenuOpen(false);
-                    }}
-                    className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium hover:bg-[var(--surface-variant)] disabled:opacity-38 cursor-pointer transition-colors"
-                  >
-                    Move pin left
-                  </button>
-                  <button
-                    type="button"
-                    disabled={item.pinIndex >= item.pinCount - 1}
-                    onClick={() => {
-                      void moveHomePin(item.type, item.rawId, 1);
-                      setMenuOpen(false);
-                    }}
-                    className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium hover:bg-[var(--surface-variant)] disabled:opacity-38 cursor-pointer transition-colors"
-                  >
-                    Move pin right
-                  </button>
-                </>
-              )}
-            </div>
-          </>
-        )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuPos(null);
+                    onOpen();
+                  }}
+                  className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
+                >
+                  Open {item.type}
+                </button>
+                <button
+                  type="button"
+                  disabled={item.trackIds.length === 0}
+                  onClick={() => {
+                    void enqueueTracks(item.trackIds, true);
+                    setMenuPos(null);
+                  }}
+                  className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium hover:bg-[var(--surface-variant)] disabled:opacity-38 cursor-pointer transition-colors"
+                >
+                  Play next
+                </button>
+                <button
+                  type="button"
+                  disabled={item.trackIds.length === 0}
+                  onClick={() => {
+                    void enqueueTracks(item.trackIds, false);
+                    setMenuPos(null);
+                  }}
+                  className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium hover:bg-[var(--surface-variant)] disabled:opacity-38 cursor-pointer transition-colors"
+                >
+                  Add to queue
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void toggleHomePin(item.type, item.rawId);
+                    setMenuPos(null);
+                  }}
+                  className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium flex items-center gap-3 hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
+                >
+                  <Icon name={isPinned ? "unpin" : "pin"} size={18} />
+                  <span>{isPinned ? "Unpin from Home" : "Pin to Home"}</span>
+                </button>
+                {isPinned && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={item.pinIndex <= 0}
+                      onClick={() => {
+                        void moveHomePin(item.type, item.rawId, -1);
+                        setMenuPos(null);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium hover:bg-[var(--surface-variant)] disabled:opacity-38 cursor-pointer transition-colors"
+                    >
+                      Move pin left
+                    </button>
+                    <button
+                      type="button"
+                      disabled={item.pinIndex >= item.pinCount - 1}
+                      onClick={() => {
+                        void moveHomePin(item.type, item.rawId, 1);
+                        setMenuPos(null);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium hover:bg-[var(--surface-variant)] disabled:opacity-38 cursor-pointer transition-colors"
+                    >
+                      Move pin right
+                    </button>
+                  </>
+                )}
+              </div>
+            </>,
+            document.body
+          )}
       </div>
 
       <div className="w-full text-[14px] leading-[20px] font-semibold text-center truncate">
@@ -537,17 +579,16 @@ interface HomeScreenProps {
   onBack?: () => void;
 }
 
-export function HomeScreen({ canGoBack = false, onBack }: HomeScreenProps) {
+export function HomeScreen({ onBack }: HomeScreenProps) {
   const tracks = useLibraryStore((s) => s.tracks);
   const playlists = useLibraryStore((s) => s.playlists);
   const homePins = useLibraryStore((s) => s.homePins);
   const scanProgress = useLibraryStore((s) => s.scanProgress);
   const loading = useLibraryStore((s) => s.loading);
 
-  const setActiveNav = useLibraryStore((s) => s.setActiveNav);
-  const setLibraryTab = useLibraryStore((s) => s.setLibraryTab);
-  const setSelectedPlaylistId = useLibraryStore((s) => s.setSelectedPlaylistId);
-  const setSelectedAlbumId = useLibraryStore((s) => s.setSelectedAlbumId);
+  const drillInto = useLibraryStore((s) => s.drillInto);
+  const navHistory = useLibraryStore((s) => s.navHistory);
+  const goBack = useLibraryStore((s) => s.goBack);
   const scanFolders = useLibraryStore((s) => s.scanFolders);
   const addFolder = useSettingsStore((s) => s.addFolder);
 
@@ -811,16 +852,24 @@ export function HomeScreen({ canGoBack = false, onBack }: HomeScreenProps) {
 
   const handleOpenCollection = (item: ShelfCollection) => {
     if (item.type === "playlist") {
-      setSelectedAlbumId(null);
-      setSelectedPlaylistId(item.rawId);
-      setLibraryTab("playlists");
-      setActiveNav("library");
+      drillInto({
+        activeNav: "library",
+        libraryTab: "playlists",
+        selectedPlaylistId: item.rawId,
+        selectedAlbumId: null,
+        selectedFilter: null,
+        fromLabel: "Home",
+      });
       return;
     }
-    setSelectedPlaylistId(null);
-    setSelectedAlbumId(item.rawId);
-    setLibraryTab("albums");
-    setActiveNav("library");
+    drillInto({
+      activeNav: "library",
+      libraryTab: "albums",
+      selectedPlaylistId: null,
+      selectedAlbumId: item.rawId,
+      selectedFilter: { kind: "album", value: item.rawId },
+      fromLabel: "Home",
+    });
   };
 
   return (
@@ -828,22 +877,18 @@ export function HomeScreen({ canGoBack = false, onBack }: HomeScreenProps) {
       {/* Content Header (LibraryPanel.kt lines 431-491) */}
       <div className="flex items-center shrink-0">
         <div className="flex items-center min-w-0 flex-1">
-          <button
-            type="button"
-            onClick={() => {
-              if (searchOpen) {
-                setSearchOpen(false);
-                setLocalQuery("");
-              } else if (canGoBack && onBack) {
-                onBack();
-              }
-            }}
-            aria-label="Back"
-            className="w-10 h-10 rounded-full flex items-center justify-center transition-opacity hover:bg-[var(--surface-variant)] cursor-pointer"
-            style={{ color: "var(--text-primary)" }}
-          >
-            <Icon name="back" size={24} />
-          </button>
+          {navHistory.length > 0 && (
+            <button
+              type="button"
+              onClick={() => (onBack ? onBack() : goBack())}
+              aria-label={`Back to ${navHistory[navHistory.length - 1].label}`}
+              title={`Back to ${navHistory[navHistory.length - 1].label}`}
+              className="m3-icon-btn w-10 h-10 rounded-full flex items-center justify-center cursor-pointer"
+              style={{ color: "var(--text-primary)" }}
+            >
+              <Icon name="back" size={24} className="relative z-10" />
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -854,27 +899,27 @@ export function HomeScreen({ canGoBack = false, onBack }: HomeScreenProps) {
               setSearchOpen((v) => !v);
             }}
             aria-label={searchOpen ? "Close search" : "Open search"}
-            className="w-[56px] h-[40px] rounded-full flex items-center justify-center transition-opacity hover:opacity-90 cursor-pointer"
+            className="m3-pill-btn w-[56px] h-[40px] rounded-full flex items-center justify-center cursor-pointer"
             style={{
               backgroundColor: "var(--accent-container)",
               color: "var(--on-accent-container)",
             }}
           >
-            <Icon name="search" size={20} />
+            <Icon name="search" size={20} className="relative z-10" />
           </button>
 
           <button
             type="button"
             disabled={scanProgress.scanning}
             onClick={() => void handleAddFolder()}
-            className="h-10 pl-[14px] pr-[18px] rounded-full text-[14px] leading-[20px] font-medium flex items-center gap-2 transition-opacity hover:opacity-90 disabled:opacity-40 cursor-pointer"
+            className="m3-pill-btn h-10 pl-[14px] pr-[18px] rounded-full text-[14px] leading-[20px] font-medium flex items-center gap-2 disabled:opacity-40 cursor-pointer"
             style={{
               backgroundColor: "var(--accent)",
               color: "var(--on-accent)",
             }}
           >
-            <Icon name="folder" size={20} />
-            <span>Add folder</span>
+            <Icon name="folder" size={20} className="relative z-10" />
+            <span className="relative z-10">Add folder</span>
           </button>
         </div>
       </div>
@@ -932,21 +977,23 @@ export function HomeScreen({ canGoBack = false, onBack }: HomeScreenProps) {
           {!localQuery.trim() && continuationTrack && (
             <section
               onAnimationEnd={continueEntrance.onAnimationEnd}
-              className={`w-full rounded-[24px] p-5 flex items-center gap-[18px] adaptive-transition shrink-0 ${continueEntrance.className}`}
+              className={`m3-card w-full rounded-[24px] p-5 flex items-center gap-[18px] adaptive-transition shrink-0 ${continueEntrance.className}`}
               style={{
                 background:
                   "linear-gradient(90deg, color-mix(in srgb, var(--accent) 11%, var(--surface-1)) 0%, var(--surface-1) 100%)",
                 ...continueEntrance.style,
               }}
             >
-            <Artwork
-              artworkPath={continuationTrack.artworkPath}
-              accentColor={continuationTrack.accentColor}
-              alt={continuationTrack.title}
-              size="lg"
-              rounded="rounded-[20px]"
-              className="!w-20 !h-20"
-            />
+            <div className="overflow-hidden rounded-[20px] shrink-0">
+              <Artwork
+                artworkPath={continuationTrack.artworkPath}
+                accentColor={continuationTrack.accentColor}
+                alt={continuationTrack.title}
+                size="lg"
+                rounded="rounded-[20px]"
+                className="m3-card-art !w-20 !h-20"
+              />
+            </div>
 
             <div className="min-w-0 flex-1 flex flex-col gap-[5px]">
               <div

@@ -2,7 +2,7 @@ use super::settings::load_app_settings;
 use super::{lock_unpoisoned, AppError, AppResult, AppState};
 use crate::library::db::Database;
 use crate::lyrics::parser::{LyricsKind, SpicyLyrics as ParsedLyrics};
-use crate::lyrics::service::LyricsQuery;
+use crate::lyrics::service::{LyricsQuery, LyricsSourcePreference};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tauri::State;
@@ -60,6 +60,11 @@ fn build_lyrics_query(db: &Database, track_id: &str) -> AppResult<LyricsQuery> {
         .get_track_by_id(track_id)?
         .ok_or_else(|| AppError::TrackNotFound(track_id.to_string()))?;
     let settings = load_app_settings(db);
+    let source_preference = if settings.lyrics_source.eq_ignore_ascii_case("metadata") {
+        LyricsSourcePreference::Metadata
+    } else {
+        LyricsSourcePreference::Spicy
+    };
     Ok(LyricsQuery {
         title: rec.title,
         artist: rec.artist,
@@ -76,6 +81,7 @@ fn build_lyrics_query(db: &Database, track_id: &str) -> AppResult<LyricsQuery> {
         } else {
             Some(settings.spicy_lyrics_api_key)
         },
+        source_preference,
     })
 }
 

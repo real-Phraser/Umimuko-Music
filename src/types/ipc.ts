@@ -180,6 +180,8 @@ export interface KeybindingsConfig {
   focusSearch: string;
 }
 
+export type LyricsSourceMode = "spicy" | "metadata";
+
 export interface AppSettings {
   theme: ThemeMode;
   themePreset?: string;
@@ -194,6 +196,8 @@ export interface AppSettings {
   closeToTray?: boolean;
   startupIntro?: boolean;
   playbackRate?: number;
+  reduceAnimations?: boolean;
+  lyricsSource?: LyricsSourceMode;
   shortcutBindings?: ShortcutBindings;
 }
 

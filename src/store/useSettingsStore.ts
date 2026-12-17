@@ -3,12 +3,14 @@ import { api, BUILT_IN_EQ_PRESETS, DEFAULT_APP_SETTINGS } from "../api/tauri";
 import { setStartupIntroEnabled } from "../components/StartupIntro";
 import { setStoredThemePresetId } from "../theme/ThemeProvider";
 import { useLibraryStore } from "./useLibraryStore";
+import { usePlayerStore } from "./usePlayerStore";
 import type {
   AppSettings,
   CrossfadeConfig,
   EqualizerConfig,
   EqualizerPreset,
   KeyCombination,
+  LyricsSourceMode,
   ShortcutAction,
   ShortcutBindings,
   ThemeMode,
@@ -208,12 +210,16 @@ interface SettingsStore {
   shortcutBindings: ShortcutBindings;
   eqPresets: EqualizerPreset[];
   playbackRate: number;
+  reduceAnimations: boolean;
+  lyricsSource: LyricsSourceMode;
   loaded: boolean;
 
   init: () => Promise<void>;
   saveSettings: (next: AppSettings) => Promise<void>;
   setTheme: (theme: ThemeMode) => Promise<void>;
   setAdaptiveAccent: (adaptiveAccent: boolean) => Promise<void>;
+  setReduceAnimations: (enabled: boolean) => Promise<void>;
+  setLyricsSource: (source: LyricsSourceMode) => Promise<void>;
   addFolder: (path: string) => Promise<void>;
   removeFolder: (path: string) => Promise<void>;
   updateEqualizer: (config: EqualizerConfig) => Promise<void>;
@@ -232,6 +238,8 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   shortcutBindings: loadShortcutBindings(),
   eqPresets: BUILT_IN_EQ_PRESETS,
   playbackRate: loadPlaybackRate(),
+  reduceAnimations: false,
+  lyricsSource: "spicy",
   loaded: false,
 
   init: async () => {
@@ -282,16 +290,37 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
         setStartupIntroEnabled(settings.startupIntro);
       }
 
-      set({ settings, eqPresets, playbackRate, shortcutBindings, loaded: true });
+      const reduceAnimations = Boolean(settings.reduceAnimations);
+      const lyricsSource: LyricsSourceMode =
+        settings.lyricsSource === "metadata" ? "metadata" : "spicy";
+      set({
+        settings,
+        eqPresets,
+        playbackRate,
+        reduceAnimations,
+        lyricsSource,
+        shortcutBindings,
+        loaded: true,
+      });
     } catch {
       set({ loaded: true });
     }
   },
 
   saveSettings: async (next) => {
-    set({ settings: next });
+    const nextLyricsSource: LyricsSourceMode =
+      next.lyricsSource === "metadata" ? "metadata" : "spicy";
+    set({
+      settings: next,
+      reduceAnimations: Boolean(next.reduceAnimations),
+      lyricsSource: nextLyricsSource,
+    });
     const saved = await api.saveSettings(next);
-    set({ settings: saved });
+    set({
+      settings: saved,
+      reduceAnimations: Boolean(saved.reduceAnimations),
+      lyricsSource: saved.lyricsSource === "metadata" ? "metadata" : "spicy",
+    });
   },
 
   setTheme: async (theme) => {
@@ -302,6 +331,22 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   setAdaptiveAccent: async (adaptiveAccent) => {
     const next = { ...get().settings, adaptiveAccent };
     await get().saveSettings(next);
+  },
+
+  setReduceAnimations: async (reduceAnimations) => {
+    const next = { ...get().settings, reduceAnimations };
+    set({ reduceAnimations, settings: next });
+    await get().saveSettings(next);
+  },
+
+  setLyricsSource: async (lyricsSource) => {
+    const next = { ...get().settings, lyricsSource };
+    set({ lyricsSource, settings: next });
+    await get().saveSettings(next);
+    const currentTrackId = usePlayerStore.getState().playback.currentTrackId;
+    if (currentTrackId) {
+      void usePlayerStore.getState().loadLyrics(currentTrackId);
+    }
   },
 
   addFolder: async (path) => {

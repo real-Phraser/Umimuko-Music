@@ -1,4 +1,6 @@
+import { motion } from "../../motion/react";
 import { useEffect, useRef, useState } from "react";
+import { SPRING_PILL } from "../../motion/presets";
 import { useLibraryStore } from "../../store/useLibraryStore";
 import { useSettingsStore } from "../../store/useSettingsStore";
 import { EQ_FREQUENCIES } from "../../types/ipc";
@@ -350,8 +352,6 @@ export function EqualizerDialog() {
     }
   }, [activeDialog]);
 
-  if (activeDialog !== "equalizer") return null;
-
   const handleBandChange = (idx: number, gainDb: number) => {
     const nextBands = [...equalizer.bands];
     nextBands[idx] = gainDb;
@@ -382,6 +382,7 @@ export function EqualizerDialog() {
   return (
     <>
       <DialogShell
+        open={activeDialog === "equalizer"}
         title="Audio DSP & Equalizer"
         subtitle="10-band hardware EQ, playback speed, and crossfade engine"
         maxWidth="max-w-[840px]"
@@ -633,18 +634,26 @@ export function EqualizerDialog() {
                           curve: chip.id,
                         });
                       }}
-                      className="h-8 px-3 rounded-[8px] text-[13px] font-medium cursor-pointer transition-colors"
+                      data-active={selected ? "true" : "false"}
+                      className="m3-nav-item relative overflow-hidden h-8 px-3 rounded-[8px] text-[13px] font-medium cursor-pointer"
                       style={{
-                        backgroundColor: selected
-                          ? "var(--accent-container)"
-                          : "transparent",
                         color: selected
                           ? "var(--on-accent-container)"
                           : "var(--text-secondary)",
-                        border: selected ? "none" : "1px solid var(--outline-strong)",
+                        border: selected
+                          ? "1px solid transparent"
+                          : "1px solid var(--outline-strong)",
                       }}
                     >
-                      {chip.label}
+                      {selected && (
+                        <motion.span
+                          layoutId="eq-curve-pill"
+                          transition={SPRING_PILL}
+                          className="absolute inset-0 rounded-[8px]"
+                          style={{ backgroundColor: "var(--accent-container)" }}
+                        />
+                      )}
+                      <span className="relative z-10">{chip.label}</span>
                     </button>
                   );
                 })}

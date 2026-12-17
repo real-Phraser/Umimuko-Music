@@ -156,12 +156,12 @@ function SyllableSweepLine({
 
   return (
     <div
-      className={`w-full flex flex-wrap items-baseline ${
+      className={`w-full max-w-full break-words flex flex-wrap items-baseline ${
         oppositeAligned ? "justify-end" : ""
       } ${
         isBackground
-          ? "text-[17px] leading-[24px] font-semibold"
-          : "text-[28px] leading-[36px] tracking-[-0.3px] font-extrabold"
+          ? "text-[clamp(13px,1.4vw,17px)] leading-[clamp(18px,2vw,24px)] font-semibold"
+          : "text-[clamp(18px,2.2vw,28px)] leading-[clamp(26px,3vw,36px)] tracking-[-0.3px] font-extrabold"
       }`}
     >
       {groups.map((group, gIdx) => {
@@ -218,7 +218,7 @@ function SyllableSweepLine({
               return (
                 <span
                   key={`${token.startMs}-${tIdx}`}
-                  className="inline-block whitespace-pre"
+                  className="inline-block whitespace-pre-wrap break-words max-w-full"
                   style={{
                     ...textStyle,
                     textShadow:
@@ -260,6 +260,8 @@ export function SpicyLyricsView({
     (s) => s.settings.spicyLyricsApiKey.trim().length > 0
   );
   const playbackRate = useSettingsStore((s) => s.playbackRate);
+  const lyricsSource = useSettingsStore((s) => s.lyricsSource);
+  const setLyricsSource = useSettingsStore((s) => s.setLyricsSource);
 
   const [interpolatedMs, setInterpolatedMs] = useState(positionMs);
   const [userScrolled, setUserScrolled] = useState(false);
@@ -440,10 +442,37 @@ export function SpicyLyricsView({
             className="text-sm leading-relaxed"
             style={{ color: onBackgroundColor, opacity: 0.58 }}
           >
-            {hasApiKey
-              ? "No synchronized or static lyrics were found for this track on Spicy Lyrics or locally."
-              : "No synchronized or static lyrics were found for this track. Add a Spicy Lyrics API key in Settings to unlock word-by-word synced lyrics."}
+            {lyricsSource === "metadata"
+              ? "No embedded metadata lyrics or local .lrc/.ttml files were found for this track."
+              : hasApiKey
+                ? "No synchronized or static lyrics were found for this track on Spicy Lyrics or locally."
+                : "No synchronized or static lyrics were found for this track. Add a Spicy Lyrics API key in Settings to unlock word-by-word synced lyrics."}
           </p>
+          <div className="flex items-center gap-1.5 mt-1 p-1 rounded-full" style={{ backgroundColor: "color-mix(in srgb, currentColor 8%, transparent)" }}>
+            {(
+              [
+                { id: "spicy", label: "SpicyLyrics" },
+                { id: "metadata", label: "Metadata" },
+              ] as const
+            ).map((opt) => {
+              const selected = lyricsSource === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => void setLyricsSource(opt.id)}
+                  className="m3-pill-btn px-3 py-1 rounded-full text-xs font-semibold cursor-pointer"
+                  style={{
+                    backgroundColor: selected ? accentColor : "transparent",
+                    color: selected ? "var(--fp-on-accent, var(--on-accent))" : onBackgroundColor,
+                    opacity: selected ? 1 : 0.72,
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
           <div className="flex items-center gap-2.5 mt-1">
             {currentTrackId && (
               <button
@@ -495,7 +524,7 @@ export function SpicyLyricsView({
             markUserScroll();
           }
         }}
-        className="h-full w-full overflow-y-auto no-scrollbar pt-[120px] pb-[260px] flex flex-col gap-[22px]"
+        className="h-full w-full overflow-y-auto overflow-x-hidden no-scrollbar pt-[min(120px,15vh)] pb-[min(240px,30vh)] flex flex-col gap-[clamp(14px,2vh,22px)]"
         style={{
           maskImage:
             "linear-gradient(to bottom, transparent 0%, black 10%, black 85%, transparent 100%)",
@@ -617,6 +646,7 @@ export function SpicyLyricsView({
                     lineRefs.current[idx] = el;
                   }}
                   type="button"
+                  data-no-ripple="true"
                   onMouseEnter={() => setHoveredIdx(idx)}
                   onMouseLeave={() => setHoveredIdx(null)}
                   onClick={() => {
@@ -625,8 +655,8 @@ export function SpicyLyricsView({
                       void seek(line.startMs);
                     }
                   }}
-                  className={`w-full px-4 py-2 cursor-pointer ${
-                    isOpposite ? "text-right origin-right" : "text-left origin-left"
+                  className={`w-[92%] px-4 py-2 cursor-pointer break-words outline-none focus:outline-none focus-visible:outline-none ${
+                    isOpposite ? "ml-auto text-right origin-right" : "mr-auto text-left origin-left"
                   }`}
                   style={{
                     opacity: targetAlpha,
@@ -654,7 +684,7 @@ export function SpicyLyricsView({
                     />
                   ) : (
                     <div
-                      className="w-full text-[28px] leading-[36px] tracking-[-0.3px]"
+                      className="w-full max-w-full break-words text-[clamp(18px,2.2vw,28px)] leading-[clamp(26px,3vw,36px)] tracking-[-0.3px]"
                       style={{
                         fontWeight: isActive ? 800 : 700,
                         color: isStatic
@@ -673,7 +703,7 @@ export function SpicyLyricsView({
 
                   {showRomanized && line.romanized && (
                     <div
-                      className="mt-[5px] text-[15px] leading-[21px] italic font-normal"
+                      className="mt-[5px] text-[clamp(12px,1.25vw,15px)] leading-[clamp(17px,1.8vw,21px)] italic font-normal break-words"
                       style={{
                         color: onBackgroundColor,
                         opacity: isActive ? 0.78 : 0.56,
@@ -734,17 +764,56 @@ export function SpicyLyricsView({
               {lyrics.uploaderName ? ` · Synced by ${lyrics.uploaderName}` : ""}
             </div>
           </div>
-          {currentTrackId && (
-            <button
-              type="button"
-              onClick={() => void refreshLyrics(currentTrackId)}
-              className="p-1.5 rounded-full hover:bg-black/10 cursor-pointer shrink-0"
-              style={{ color: onBackgroundColor, opacity: 0.55 }}
-              title="Refresh lyrics"
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div
+              className="flex items-center gap-1 p-0.5 rounded-full"
+              style={{
+                backgroundColor: `color-mix(in srgb, ${onBackgroundColor} 10%, transparent)`,
+              }}
             >
-              <Icon name="restore" size={16} />
-            </button>
-          )}
+              {(
+                [
+                  { id: "spicy", label: "SpicyLyrics" },
+                  { id: "metadata", label: "Metadata" },
+                ] as const
+              ).map((opt) => {
+                const selected = lyricsSource === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => void setLyricsSource(opt.id)}
+                    className="m3-pill-btn px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer"
+                    style={{
+                      backgroundColor: selected ? accentColor : "transparent",
+                      color: selected
+                        ? "var(--fp-on-accent, var(--on-accent))"
+                        : onBackgroundColor,
+                      opacity: selected ? 1 : 0.68,
+                    }}
+                    title={
+                      opt.id === "spicy"
+                        ? "Use SpicyLyrics API (with local fallback)"
+                        : "Use embedded song metadata & local .lrc/.ttml"
+                    }
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            {currentTrackId && (
+              <button
+                type="button"
+                onClick={() => void refreshLyrics(currentTrackId)}
+                className="m3-icon-btn p-1.5 rounded-full cursor-pointer shrink-0"
+                style={{ color: onBackgroundColor, opacity: 0.55 }}
+                title="Refresh lyrics"
+              >
+                <Icon name="restore" size={16} className="relative z-10" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

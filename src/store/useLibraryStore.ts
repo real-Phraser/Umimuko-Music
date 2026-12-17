@@ -12,6 +12,65 @@ import type { SortField } from "../utils/libraryIndex";
 export type { SortField };
 export type NavSection = "home" | "library" | "liked" | "search";
 export type LibraryTab = "songs" | "albums" | "artists" | "playlists" | "folders";
+export type LibraryFilter =
+  | { kind: "album" | "artist" | "folder"; value: string }
+  | null;
+
+export interface NavHistoryEntry {
+  activeNav: NavSection;
+  libraryTab: LibraryTab;
+  selectedPlaylistId: string | null;
+  selectedAlbumId: string | null;
+  selectedFilter: LibraryFilter;
+  label: string;
+}
+
+export interface DrillTarget {
+  activeNav?: NavSection;
+  libraryTab?: LibraryTab;
+  selectedPlaylistId?: string | null;
+  selectedAlbumId?: string | null;
+  selectedFilter?: LibraryFilter;
+  fromLabel?: string;
+}
+
+function deriveCurrentLabel(state: {
+  activeNav: NavSection;
+  libraryTab: LibraryTab;
+  selectedPlaylistId: string | null;
+  selectedFilter: LibraryFilter;
+  playlists: Playlist[];
+}): string {
+  if (state.selectedFilter) {
+    if (state.selectedFilter.kind === "folder") {
+      const leaf = state.selectedFilter.value
+        .split(/[/\\]/)
+        .filter(Boolean)
+        .pop();
+      return leaf || state.selectedFilter.value;
+    }
+    return state.selectedFilter.value;
+  }
+  if (state.selectedPlaylistId) {
+    const pl = state.playlists.find((p) => p.id === state.selectedPlaylistId);
+    return pl?.name || "Playlist";
+  }
+  if (state.activeNav === "home") return "Home";
+  if (state.activeNav === "liked") return "Liked songs";
+  if (state.activeNav === "search") return "Search";
+  switch (state.libraryTab) {
+    case "songs":
+      return "Tracks";
+    case "albums":
+      return "Albums";
+    case "artists":
+      return "Artists";
+    case "playlists":
+      return "Playlists";
+    case "folders":
+      return "Folders";
+  }
+}
 export type DialogType =
   | null
   | "equalizer"
@@ -32,6 +91,9 @@ interface LibraryStore {
   libraryTab: LibraryTab;
   selectedPlaylistId: string | null;
   selectedAlbumId: string | null;
+  selectedFilter: LibraryFilter;
+  navHistory: NavHistoryEntry[];
+  navDirection: "forward" | "back";
   searchQuery: string;
   sortBy: SortField;
   sortDir: "asc" | "desc";
@@ -58,6 +120,10 @@ interface LibraryStore {
   setLibraryTab: (tab: LibraryTab) => void;
   setSelectedPlaylistId: (id: string | null) => void;
   setSelectedAlbumId: (id: string | null) => void;
+  setSelectedFilter: (filter: LibraryFilter) => void;
+  navigateTopLevel: (nav: NavSection, tab?: LibraryTab) => void;
+  drillInto: (target: DrillTarget) => void;
+  goBack: () => boolean;
   setSearchQuery: (query: string) => void;
   setSort: (field: SortField) => void;
   openDialog: (dialog: DialogType) => void;
@@ -76,6 +142,9 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   libraryTab: "songs",
   selectedPlaylistId: null,
   selectedAlbumId: null,
+  selectedFilter: null,
+  navHistory: [],
+  navDirection: "forward",
   searchQuery: "",
   sortBy: "addedAt",
   sortDir: "desc",
@@ -227,6 +296,72 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   setLibraryTab: (libraryTab) => set({ libraryTab }),
   setSelectedPlaylistId: (selectedPlaylistId) => set({ selectedPlaylistId }),
   setSelectedAlbumId: (selectedAlbumId) => set({ selectedAlbumId }),
+  setSelectedFilter: (selectedFilter) => set({ selectedFilter }),
+  navigateTopLevel: (nav, tab) =>
+    set((s) => ({
+      activeNav: nav,
+      libraryTab: tab ?? s.libraryTab,
+      selectedPlaylistId: null,
+      selectedAlbumId: null,
+      selectedFilter: null,
+      searchQuery: "",
+      navHistory: [],
+      navDirection: "forward",
+    })),
+  drillInto: (target) =>
+    set((s) => {
+      const nextNav = target.activeNav ?? s.activeNav;
+      const nextTab = target.libraryTab ?? s.libraryTab;
+      const nextPlaylistId =
+        target.selectedPlaylistId !== undefined ? target.selectedPlaylistId : null;
+      const nextAlbumId =
+        target.selectedAlbumId !== undefined ? target.selectedAlbumId : null;
+      const nextFilter =
+        target.selectedFilter !== undefined ? target.selectedFilter : null;
+
+      const sameRoute =
+        s.activeNav === nextNav &&
+        s.libraryTab === nextTab &&
+        s.selectedPlaylistId === nextPlaylistId &&
+        s.selectedAlbumId === nextAlbumId &&
+        s.selectedFilter?.kind === nextFilter?.kind &&
+        s.selectedFilter?.value === nextFilter?.value;
+      if (sameRoute) return s;
+
+      const snapshot: NavHistoryEntry = {
+        activeNav: s.activeNav,
+        libraryTab: s.libraryTab,
+        selectedPlaylistId: s.selectedPlaylistId,
+        selectedAlbumId: s.selectedAlbumId,
+        selectedFilter: s.selectedFilter,
+        label: target.fromLabel || deriveCurrentLabel(s),
+      };
+
+      return {
+        activeNav: nextNav,
+        libraryTab: nextTab,
+        selectedPlaylistId: nextPlaylistId,
+        selectedAlbumId: nextAlbumId,
+        selectedFilter: nextFilter,
+        navHistory: [...s.navHistory.slice(-24), snapshot],
+        navDirection: "forward",
+      };
+    }),
+  goBack: () => {
+    const s = get();
+    if (s.navHistory.length === 0) return false;
+    const prev = s.navHistory[s.navHistory.length - 1];
+    set({
+      activeNav: prev.activeNav,
+      libraryTab: prev.libraryTab,
+      selectedPlaylistId: prev.selectedPlaylistId,
+      selectedAlbumId: prev.selectedAlbumId,
+      selectedFilter: prev.selectedFilter,
+      navHistory: s.navHistory.slice(0, -1),
+      navDirection: "back",
+    });
+    return true;
+  },
   setSearchQuery: (searchQuery) => set({ searchQuery }),
   setSort: (field) =>
     set((s) => ({

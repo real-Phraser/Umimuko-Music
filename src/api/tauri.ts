@@ -117,6 +117,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   showMiniPlayerOnClose: false,
   startupIntro: true,
   playbackRate: 1.0,
+  reduceAnimations: false,
+  lyricsSource: "spicy",
 };
 
 // ---------------------------------------------------------------------------

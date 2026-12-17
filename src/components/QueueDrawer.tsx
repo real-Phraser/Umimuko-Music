@@ -17,6 +17,8 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { SPRING_DIALOG } from "../motion/presets";
+import { AnimatePresence, motion } from "../motion/react";
 import { useLibraryStore } from "../store/useLibraryStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import type { Track } from "../types/ipc";
@@ -282,8 +284,7 @@ export function QueueDrawer() {
   const playTrack = usePlayerStore((s) => s.playTrack);
 
   const createPlaylist = useLibraryStore((s) => s.createPlaylist);
-  const setActiveNav = useLibraryStore((s) => s.setActiveNav);
-  const setLibraryTab = useLibraryStore((s) => s.setLibraryTab);
+  const drillInto = useLibraryStore((s) => s.drillInto);
   const setSearchQuery = useLibraryStore((s) => s.setSearchQuery);
 
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
@@ -467,8 +468,6 @@ export function QueueDrawer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queueDrawerOpen]);
 
-  if (!queueDrawerOpen) return null;
-
   const selecting = selectedIndices.length > 0;
 
   const activeDragPos = activeDragId ? displayItemIds.indexOf(activeDragId) : -1;
@@ -569,36 +568,55 @@ export function QueueDrawer() {
         onOpenAlbum={() => {
           setQueueDrawerOpen(false);
           setFullPlayerOpen(false);
-          setActiveNav("library");
-          setLibraryTab("albums");
-          setSearchQuery(track.album);
+          setSearchQuery("");
+          drillInto({
+            activeNav: "library",
+            libraryTab: "albums",
+            selectedAlbumId: track.album,
+            selectedFilter: { kind: "album", value: track.album },
+          });
         }}
         onOpenArtist={(artist) => {
           setQueueDrawerOpen(false);
           setFullPlayerOpen(false);
-          setActiveNav("library");
-          setLibraryTab("artists");
-          setSearchQuery(artist);
+          setSearchQuery("");
+          drillInto({
+            activeNav: "library",
+            libraryTab: "artists",
+            selectedFilter: { kind: "artist", value: artist },
+          });
         }}
       />
     );
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px]"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) {
-          setQueueDrawerOpen(false);
-        } else {
-          setHeaderMenuOpen(false);
-          setRowMenuIndex(null);
-        }
-      }}
-    >
-      {/* QueueTheme.kt: surfaceContainer = lerp(surface, primary, 0.06f), outlineVariant = lerp(surface, primary, 0.22f) */}
-      <div
-        className="w-[440px] max-w-[calc(100vw-32px)] max-h-[600px] rounded-[28px] flex flex-col overflow-hidden adaptive-transition dialog-motion-enter pt-5 pb-3 px-2"
+    <AnimatePresence>
+      {queueDrawerOpen && (
+        <motion.div
+          key="queue-drawer-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px]"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              setQueueDrawerOpen(false);
+            } else {
+              setHeaderMenuOpen(false);
+              setRowMenuIndex(null);
+            }
+          }}
+        >
+          {/* QueueTheme.kt: surfaceContainer = lerp(surface, primary, 0.06f), outlineVariant = lerp(surface, primary, 0.22f) */}
+          <motion.div
+            key="queue-drawer-panel"
+            initial={{ opacity: 0, x: 36, scale: 0.96 }}
+            animate={{ opacity: 1, x: 0, scale: 1 }}
+            exit={{ opacity: 0, x: 36, scale: 0.96 }}
+            transition={SPRING_DIALOG}
+            className="w-[440px] max-w-[calc(100vw-32px)] max-h-[600px] rounded-[28px] flex flex-col overflow-hidden adaptive-transition pt-5 pb-3 px-2"
         style={{
           backgroundColor: fullPlayerOpen
             ? "color-mix(in srgb, var(--surface-1) 94%, var(--accent) 6%)"
@@ -822,7 +840,7 @@ export function QueueDrawer() {
           </div>
           <AutoHideListScrollbar scrollRef={queueScrollRef} />
         </div>
-      </div>
+          </motion.div>
 
       {/* Save queue as playlist dialog */}
       {saveModalOpen && (
@@ -885,6 +903,8 @@ export function QueueDrawer() {
           </form>
         </div>
       )}
-    </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

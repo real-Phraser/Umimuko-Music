@@ -48,8 +48,6 @@ export function DuplicatesDialog() {
     }
   }, [activeDialog]);
 
-  if (activeDialog !== "duplicates") return null;
-
   const handleDeleteCandidate = async (trackId: string, title: string, path: string) => {
     if (isCurrentlyPlaying(trackId, path)) {
       setActiveTrackAlert(`Cannot delete '${title}' because it is currently playing.`);
@@ -82,6 +80,7 @@ export function DuplicatesDialog() {
   return (
     <>
       <DialogShell
+        open={activeDialog === "duplicates"}
         title="Duplicate Track Detection"
         subtitle="Multi-tier scan: SHA-256 binary hash, duration heuristics, and normalized metadata"
         maxWidth="max-w-[840px]"

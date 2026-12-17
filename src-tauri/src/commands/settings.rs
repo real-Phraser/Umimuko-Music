@@ -56,6 +56,10 @@ fn default_theme_preset() -> String {
     "dynamic".to_string()
 }
 
+fn default_lyrics_source() -> String {
+    "spicy".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettingsDto {
@@ -79,6 +83,10 @@ pub struct AppSettingsDto {
     pub playback_rate: f32,
     #[serde(default)]
     pub show_mini_player_on_close: bool,
+    #[serde(default)]
+    pub reduce_animations: bool,
+    #[serde(default = "default_lyrics_source")]
+    pub lyrics_source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut_bindings: Option<serde_json::Value>,
 }
@@ -99,6 +107,8 @@ impl Default for AppSettingsDto {
             startup_intro: true,
             playback_rate: 1.0,
             show_mini_player_on_close: false,
+            reduce_animations: false,
+            lyrics_source: default_lyrics_source(),
             shortcut_bindings: None,
         }
     }

@@ -1,7 +1,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { MotionConfig, motion } from "./motion/react";
+import { useEffect, useMemo, useState } from "react";
 import appIconUrl from "./assets/branding/app-icon.png";
 import { getWindowLabel, isTauriRuntime } from "./api/tauri";
 import { FullPlayer } from "./components/FullPlayer";
@@ -18,11 +19,7 @@ import { SettingsDialog } from "./components/dialogs/SettingsDialog";
 import { SleepTimerDialog } from "./components/dialogs/SleepTimerDialog";
 import { StatsDialog } from "./components/dialogs/StatsDialog";
 import { TagEditorDialog } from "./components/dialogs/TagEditorDialog";
-import {
-  useLibraryStore,
-  type LibraryTab,
-  type NavSection,
-} from "./store/useLibraryStore";
+import { useLibraryStore } from "./store/useLibraryStore";
 import { usePlayerStore } from "./store/usePlayerStore";
 import {
   SHORTCUT_ACTIONS,
@@ -30,18 +27,12 @@ import {
   matchesKeyCombination,
   useSettingsStore,
 } from "./store/useSettingsStore";
+import { SPRING_PILL } from "./motion/presets";
+import { installGlobalRipple } from "./motion/ripple";
 import { ThemeProvider } from "./theme/ThemeProvider";
 import type { ShortcutAction } from "./types/ipc";
 import { introState } from "./utils/introState";
 import { MiniPlayer } from "./windows/MiniPlayer";
-
-interface NavSnapshot {
-  activeNav: NavSection;
-  libraryTab: LibraryTab;
-  selectedPlaylistId: string | null;
-  selectedAlbumId: string | null;
-  searchQuery: string;
-}
 
 function MainWindow() {
   const initPlayer = usePlayerStore((s) => s.init);
@@ -52,13 +43,13 @@ function MainWindow() {
   const libraryTab = useLibraryStore((s) => s.libraryTab);
   const selectedPlaylistId = useLibraryStore((s) => s.selectedPlaylistId);
   const selectedAlbumId = useLibraryStore((s) => s.selectedAlbumId);
-  const searchQuery = useLibraryStore((s) => s.searchQuery);
+  const selectedFilter = useLibraryStore((s) => s.selectedFilter);
+  const navHistory = useLibraryStore((s) => s.navHistory);
+  const navDirection = useLibraryStore((s) => s.navDirection);
+  const activeDialog = useLibraryStore((s) => s.activeDialog);
 
-  const setActiveNav = useLibraryStore((s) => s.setActiveNav);
-  const setLibraryTab = useLibraryStore((s) => s.setLibraryTab);
-  const setSelectedPlaylistId = useLibraryStore((s) => s.setSelectedPlaylistId);
-  const setSelectedAlbumId = useLibraryStore((s) => s.setSelectedAlbumId);
-  const setSearchQuery = useLibraryStore((s) => s.setSearchQuery);
+  const navigateTopLevel = useLibraryStore((s) => s.navigateTopLevel);
+  const goBack = useLibraryStore((s) => s.goBack);
   const openDialog = useLibraryStore((s) => s.openDialog);
   const scanFolders = useLibraryStore((s) => s.scanFolders);
   const addFolder = useSettingsStore((s) => s.addFolder);
@@ -83,81 +74,48 @@ function MainWindow() {
     introState.setActive(showIntro);
   }, [showIntro]);
 
-  // Track navigation history matching LibraryPanel.kt's history stack
-  const [history, setHistory] = useState<NavSnapshot[]>([]);
-  const prevSnapshotRef = useRef<NavSnapshot>({
-    activeNav,
-    libraryTab,
-    selectedPlaylistId,
-    selectedAlbumId,
-    searchQuery,
-  });
-  const goingBackRef = useRef(false);
-
-  useEffect(() => {
-    const prev = prevSnapshotRef.current;
-    const sameRoute =
-      prev.activeNav === activeNav &&
-      prev.libraryTab === libraryTab &&
-      prev.selectedPlaylistId === selectedPlaylistId &&
-      prev.selectedAlbumId === selectedAlbumId;
-    if (!sameRoute) {
-      if (!goingBackRef.current) {
-        setHistory((h) => [...h.slice(-24), prev]);
-      }
-      goingBackRef.current = false;
-    }
-    prevSnapshotRef.current = {
-      activeNav,
-      libraryTab,
-      selectedPlaylistId,
-      selectedAlbumId,
-      searchQuery,
-    };
-  }, [activeNav, libraryTab, selectedPlaylistId, selectedAlbumId, searchQuery]);
-
-  const handleGoBack = useCallback(() => {
-    if (history.length > 0) {
-      const target = history[history.length - 1];
-      goingBackRef.current = true;
-      setHistory((h) => h.slice(0, -1));
-      setActiveNav(target.activeNav);
-      setLibraryTab(target.libraryTab);
-      setSelectedPlaylistId(target.selectedPlaylistId);
-      setSelectedAlbumId(target.selectedAlbumId);
-      setSearchQuery(target.searchQuery);
-      return;
-    }
-    if (selectedAlbumId) {
-      setSelectedAlbumId(null);
-      return;
-    }
-    if (selectedPlaylistId) {
-      setSelectedPlaylistId(null);
-      return;
-    }
-    if (activeNav !== "home") {
-      setActiveNav("home");
-    }
-  }, [
-    history,
-    selectedAlbumId,
-    selectedPlaylistId,
-    activeNav,
-    setActiveNav,
-    setLibraryTab,
-    setSelectedPlaylistId,
-    setSelectedAlbumId,
-    setSearchQuery,
-  ]);
-
   const handleSelectChip = (item: NavItem) => {
-    setActiveNav(item.nav);
-    if (item.tab) setLibraryTab(item.tab);
-    setSelectedPlaylistId(null);
-    setSelectedAlbumId(null);
-    setSearchQuery("");
+    navigateTopLevel(item.nav, item.tab);
   };
+
+  // Global Back navigation: Mouse side button 4 + Cmd+[ (macOS) / Alt+ArrowLeft (Win/Linux)
+  useEffect(() => {
+    const mac = isMacPlatform();
+    const isTextInputFocused = (target: HTMLElement | null): boolean =>
+      Boolean(
+        target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable)
+      );
+
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 3 && useLibraryStore.getState().navHistory.length > 0) {
+        e.preventDefault();
+        goBack();
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (activeDialog || usePlayerStore.getState().fullPlayerOpen) return;
+      if (isTextInputFocused(e.target as HTMLElement | null)) return;
+      const isBackShortcut = mac
+        ? e.metaKey && !e.ctrlKey && !e.altKey && e.code === "BracketLeft"
+        : e.altKey && !e.ctrlKey && !e.metaKey && e.code === "ArrowLeft";
+      if (isBackShortcut && useLibraryStore.getState().navHistory.length > 0) {
+        e.preventDefault();
+        goBack();
+      }
+    };
+
+    window.addEventListener("mouseup", onMouseUp);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mouseup", onMouseUp);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [activeDialog, goBack]);
 
   useEffect(() => {
     let cancelled = false;
@@ -372,13 +330,17 @@ function MainWindow() {
             onClick={() => openDialog("settings")}
             aria-label="Settings"
             title="Settings"
-            className="w-10 h-10 rounded-full flex items-center justify-center transition-opacity hover:opacity-90 cursor-pointer"
+            className="m3-icon-btn group w-10 h-10 rounded-full flex items-center justify-center cursor-pointer"
             style={{
               backgroundColor: "var(--accent-container)",
               color: "var(--on-accent-container)",
             }}
           >
-            <Icon name="settings" size={22} />
+            <Icon
+              name="settings"
+              size={22}
+              className="relative z-10 transition-transform duration-300 group-hover:rotate-45"
+            />
           </button>
         </header>
 
@@ -401,29 +363,45 @@ function MainWindow() {
                     key={item.id}
                     type="button"
                     onClick={() => handleSelectChip(item)}
-                    className="h-8 px-4 rounded-[8px] text-[14px] leading-[20px] shrink-0 transition-colors cursor-pointer"
+                    data-active={selected ? "true" : "false"}
+                    className="m3-nav-item relative overflow-hidden h-8 px-4 rounded-[8px] text-[14px] leading-[20px] shrink-0 cursor-pointer"
                     style={{
-                      backgroundColor: selected
-                        ? "var(--accent-container)"
-                        : "transparent",
-                      color: selected
-                        ? "var(--on-accent-container)"
-                        : "var(--text-primary)",
-                      border: selected ? "none" : "1px solid var(--outline)",
+                      border: selected ? "1px solid transparent" : "1px solid var(--outline)",
                       fontWeight: selected ? 600 : 500,
                     }}
                   >
-                    {item.label}
+                    {selected && (
+                      <motion.span
+                        layoutId="compact-nav-pill"
+                        transition={SPRING_PILL}
+                        className="absolute inset-0 rounded-[8px]"
+                        style={{ backgroundColor: "var(--accent-container)" }}
+                      />
+                    )}
+                    <span className="relative z-10">{item.label}</span>
                   </button>
                 );
               })}
             </div>
 
-            {activeNav === "home" ? (
-              <HomeScreen canGoBack={history.length > 0} onBack={handleGoBack} />
-            ) : (
-              <LibraryView canGoBack onBack={handleGoBack} />
-            )}
+            <div
+              key={
+                activeNav === "home"
+                  ? "home"
+                  : activeNav === "liked"
+                    ? "liked"
+                    : `library:${libraryTab}:${selectedPlaylistId ?? ""}:${selectedAlbumId ?? ""}:${selectedFilter?.kind ?? ""}:${selectedFilter?.value ?? ""}`
+              }
+              className={`flex-1 min-h-0 flex flex-col ${
+                navDirection === "back" ? "page-motion-back" : "page-motion-enter"
+              }`}
+            >
+              {activeNav === "home" ? (
+                <HomeScreen canGoBack={navHistory.length > 0} onBack={goBack} />
+              ) : (
+                <LibraryView canGoBack onBack={goBack} />
+              )}
+            </div>
           </main>
         </div>
 
@@ -447,7 +425,23 @@ function MainWindow() {
 
 export function App() {
   const windowLabel = useMemo(() => getWindowLabel(), []);
-  return windowLabel === "mini-player" ? <MiniPlayer /> : <MainWindow />;
+  const reduceAnimations = useSettingsStore((s) => s.reduceAnimations);
+
+  useEffect(() => {
+    return installGlobalRipple();
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.reduceMotion = reduceAnimations
+      ? "true"
+      : "false";
+  }, [reduceAnimations]);
+
+  return (
+    <MotionConfig reducedMotion={reduceAnimations ? "always" : "never"}>
+      {windowLabel === "mini-player" ? <MiniPlayer /> : <MainWindow />}
+    </MotionConfig>
+  );
 }
 
 export default App;

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { resolveArtworkUrl } from "../api/tauri";
 import appIconUrl from "../assets/branding/app-icon.png";
+import { FULLPLAYER_TRANSITION, SPRING_PILL } from "../motion/presets";
+import { AnimatePresence, motion } from "../motion/react";
 import { useLibraryStore } from "../store/useLibraryStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import {
@@ -488,8 +490,6 @@ export function FullPlayer() {
     [track?.accentColor, presetId]
   );
 
-  if (!fullPlayerOpen) return null;
-
   const isPlaying = status === "playing";
   const duration = playbackDurationMs || track?.durationMs || 0;
   const effectiveVolume = muted ? 0 : volume;
@@ -511,20 +511,31 @@ export function FullPlayer() {
         backgroundColor: track ? palette.activeArtBg : palette.variantBg,
       }}
     >
-      {coverUrl ? (
-        <img
-          src={coverUrl}
-          alt={track?.title ?? "Album artwork"}
-          className="w-full h-full object-cover"
-          draggable={false}
-        />
-      ) : (
-        <Icon
-          name="music"
-          size={44}
-          style={{ color: track ? palette.fpPrimary : palette.onSurfaceVariant }}
-        />
-      )}
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={track?.id ?? "none"}
+          initial={{ opacity: 0, scale: 0.94 }}
+          animate={{ opacity: 1, scale: 1 }}
+          exit={{ opacity: 0, scale: 1.03 }}
+          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          className="w-full h-full flex items-center justify-center"
+        >
+          {coverUrl ? (
+            <img
+              src={coverUrl}
+              alt={track?.title ?? "Album artwork"}
+              className="w-full h-full object-cover"
+              draggable={false}
+            />
+          ) : (
+            <Icon
+              name="music"
+              size={44}
+              style={{ color: track ? palette.fpPrimary : palette.onSurfaceVariant }}
+            />
+          )}
+        </motion.div>
+      </AnimatePresence>
     </div>
   );
 
@@ -825,8 +836,15 @@ export function FullPlayer() {
   );
 
   return (
-    <div
-      className="fixed inset-0 z-40 flex flex-col overflow-hidden select-none"
+    <AnimatePresence>
+      {fullPlayerOpen && (
+        <motion.div
+          key="full-player-overlay"
+          initial={{ opacity: 0, y: 24, scale: 0.985 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: 18, scale: 0.985 }}
+          transition={FULLPLAYER_TRANSITION}
+          className="fixed inset-0 z-40 flex flex-col overflow-hidden select-none"
       style={
         {
           backgroundColor: palette.deepBg,
@@ -886,7 +904,7 @@ export function FullPlayer() {
       {palette.isDynamic && coverUrl && (
         <>
           <div
-            className="absolute inset-0 pointer-events-none blur-[96px] opacity-[0.28]"
+            className="absolute inset-[-15%] pointer-events-none blur-[96px] opacity-[0.28]"
             style={{
               backgroundImage: `url("${coverUrl}")`,
               backgroundSize: "cover",
@@ -904,33 +922,33 @@ export function FullPlayer() {
 
       {/* 4 drifting elliptical ambient color washes (13s / 17s / 21s) matching FullPlayerScreen.kt */}
       <div
-        className="absolute inset-0 pointer-events-none"
+        className="absolute inset-[-25%] pointer-events-none"
         style={{
-          background: `radial-gradient(ellipse 92% 48% at 22% 24%, ${palette.primaryWash} 0%, ${palette.primaryWashMid} 45%, transparent 100%)`,
+          background: `radial-gradient(ellipse 62% 34% at 32% 34%, ${palette.primaryWash} 0%, ${palette.primaryWashMid} 40%, transparent 72%)`,
           animation: "fp-ellipse-1 13s cubic-bezier(0.4, 0, 0.2, 1) infinite alternate",
           willChange: "transform",
         }}
       />
       <div
-        className="absolute inset-0 pointer-events-none"
+        className="absolute inset-[-25%] pointer-events-none"
         style={{
-          background: `radial-gradient(ellipse 88% 52% at 78% 74%, ${palette.secondaryWash} 0%, ${palette.secondaryWashMid} 45%, transparent 100%)`,
+          background: `radial-gradient(ellipse 60% 36% at 68% 66%, ${palette.secondaryWash} 0%, ${palette.secondaryWashMid} 40%, transparent 72%)`,
           animation: "fp-ellipse-2 17s cubic-bezier(0.4, 0, 0.2, 1) infinite alternate",
           willChange: "transform",
         }}
       />
       <div
-        className="absolute inset-0 pointer-events-none"
+        className="absolute inset-[-25%] pointer-events-none"
         style={{
-          background: `radial-gradient(ellipse 75% 44% at 72% 22%, ${palette.tertiaryWash} 0%, ${palette.tertiaryWashMid} 45%, transparent 100%)`,
+          background: `radial-gradient(ellipse 52% 32% at 64% 32%, ${palette.tertiaryWash} 0%, ${palette.tertiaryWashMid} 40%, transparent 72%)`,
           animation: "fp-ellipse-3 21s cubic-bezier(0.4, 0, 0.2, 1) infinite alternate",
           willChange: "transform",
         }}
       />
       <div
-        className="absolute inset-0 pointer-events-none"
+        className="absolute inset-[-25%] pointer-events-none"
         style={{
-          background: `radial-gradient(ellipse 90% 42% at 30% 76%, ${palette.bridgeWash} 0%, ${palette.bridgeWashMid} 45%, transparent 100%)`,
+          background: `radial-gradient(ellipse 60% 30% at 36% 68%, ${palette.bridgeWash} 0%, ${palette.bridgeWashMid} 40%, transparent 72%)`,
           animation: "fp-ellipse-2 17s cubic-bezier(0.4, 0, 0.2, 1) infinite alternate-reverse",
           willChange: "transform",
         }}
@@ -985,9 +1003,11 @@ export function FullPlayer() {
         {/* Body */}
         {showLyrics && isWide ? (
           <div className="flex-1 min-h-0 flex items-center gap-9">
-            <div className="flex-[1.1] min-w-0 h-full flex flex-col items-center justify-center">
+            <div
+              className="flex-[1.1] min-w-0 h-full flex flex-col items-center justify-center"
+            >
               <div className="flex-1 min-h-0 w-full flex items-center justify-center">
-                {renderArtwork("w-[min(34vw,42vh,360px)] min-w-[100px]")}
+                {renderArtwork("w-[min(30vw,38vh,340px)] min-w-[100px]")}
               </div>
               <div className="h-[14px] shrink-0" />
               {renderMetadata()}
@@ -995,12 +1015,21 @@ export function FullPlayer() {
               {renderScrubberAndControls()}
             </div>
 
-            <div className="flex-[1.3] min-w-0 h-full px-2">
-              <SpicyLyricsView
-                onBackgroundColor={palette.onBackground}
-                accentColor={palette.fpPrimary}
-              />
-            </div>
+            <AnimatePresence>
+              <motion.div
+                key="fp-lyrics-pane"
+                initial={{ opacity: 0, x: 24 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: 24 }}
+                transition={SPRING_PILL}
+                className="flex-[1.3] min-w-0 h-full px-2"
+              >
+                <SpicyLyricsView
+                  onBackgroundColor={palette.onBackground}
+                  accentColor={palette.fpPrimary}
+                />
+              </motion.div>
+            </AnimatePresence>
           </div>
         ) : showLyrics && !isWide ? (
           <div className="flex-1 min-h-0 flex flex-col gap-3">
@@ -1013,9 +1042,11 @@ export function FullPlayer() {
             {renderScrubberAndControls()}
           </div>
         ) : (
-          <div className="flex-1 min-h-0 flex flex-col items-center justify-between gap-4">
+          <div
+            className="flex-1 min-h-0 flex flex-col items-center justify-between gap-4"
+          >
             <div className="flex-1 min-h-0 w-full flex items-center justify-center">
-              {renderArtwork("w-[min(48vh,50vw,440px)] min-w-[100px]")}
+              {renderArtwork("w-[min(42vh,44vw,400px)] min-w-[100px]")}
             </div>
 
             {renderMetadata()}
@@ -1026,6 +1057,8 @@ export function FullPlayer() {
           </div>
         )}
       </div>
-    </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

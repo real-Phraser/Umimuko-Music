@@ -1,4 +1,6 @@
+import { motion } from "../../motion/react";
 import { useRef, useState } from "react";
+import { SPRING_PILL } from "../../motion/presets";
 import { useLibraryStore } from "../../store/useLibraryStore";
 import { usePlayerStore } from "../../store/usePlayerStore";
 import { formatDuration } from "../../utils/format";
@@ -187,8 +189,6 @@ export function SleepTimerDialog() {
     }
   });
 
-  if (activeDialog !== "sleepTimer") return null;
-
   const isActive = remainingMs !== null && remainingMs > 0;
   const activeMinutes = isEndOfTrack
     ? trackRemainingMins
@@ -208,6 +208,7 @@ export function SleepTimerDialog() {
 
   return (
     <DialogShell
+      open={activeDialog === "sleepTimer"}
       title="Sleep Timer"
       icon="timer"
       onClose={() => openDialog(null)}
@@ -301,16 +302,24 @@ export function SleepTimerDialog() {
                     setIsEndOfTrack(false);
                     setCustomMinutes(mins);
                   }}
-                  className="h-8 px-3 rounded-[12px] text-[13px] font-medium cursor-pointer transition-colors"
+                  data-active={selected ? "true" : "false"}
+                  className="m3-nav-item relative overflow-hidden h-8 px-3 rounded-[12px] text-[13px] font-medium cursor-pointer"
                   style={{
-                    backgroundColor: selected ? "var(--accent-container)" : "transparent",
                     color: selected
                       ? "var(--on-accent-container)"
                       : "var(--text-secondary)",
-                    border: selected ? "none" : "1px solid var(--outline-strong)",
+                    border: selected ? "1px solid transparent" : "1px solid var(--outline-strong)",
                   }}
                 >
-                  {mins}m
+                  {selected && (
+                    <motion.span
+                      layoutId="sleep-preset-pill"
+                      transition={SPRING_PILL}
+                      className="absolute inset-0 rounded-[12px]"
+                      style={{ backgroundColor: "var(--accent-container)" }}
+                    />
+                  )}
+                  <span className="relative z-10">{mins}m</span>
                 </button>
               );
             })}
@@ -320,16 +329,24 @@ export function SleepTimerDialog() {
                 setIsEndOfTrack(true);
                 setSelectedPreset(null);
               }}
-              className="h-8 px-3 rounded-[12px] text-[13px] font-medium cursor-pointer transition-colors"
+              data-active={isEndOfTrack ? "true" : "false"}
+              className="m3-nav-item relative overflow-hidden h-8 px-3 rounded-[12px] text-[13px] font-medium cursor-pointer"
               style={{
-                backgroundColor: isEndOfTrack ? "var(--accent-container)" : "transparent",
                 color: isEndOfTrack
                   ? "var(--on-accent-container)"
                   : "var(--text-secondary)",
-                border: isEndOfTrack ? "none" : "1px solid var(--outline-strong)",
+                border: isEndOfTrack ? "1px solid transparent" : "1px solid var(--outline-strong)",
               }}
             >
-              End of Track
+              {isEndOfTrack && (
+                <motion.span
+                  layoutId="sleep-preset-pill"
+                  transition={SPRING_PILL}
+                  className="absolute inset-0 rounded-[12px]"
+                  style={{ backgroundColor: "var(--accent-container)" }}
+                />
+              )}
+              <span className="relative z-10">End of Track</span>
             </button>
           </div>
 

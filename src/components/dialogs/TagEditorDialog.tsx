@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, resolveArtworkUrl } from "../../api/tauri";
 import { useLibraryStore } from "../../store/useLibraryStore";
 import { Icon } from "../Icon";
@@ -94,10 +94,16 @@ export function TagEditorDialog() {
     };
   }, [track]);
 
-  if (!track) return null;
+  const lastTrackRef = useRef(track);
+  if (track) {
+    lastTrackRef.current = track;
+  }
+  const displayTrack = track ?? lastTrackRef.current;
 
-  const ext = track.path.split(".").pop()?.toUpperCase() || "AUDIO";
-  const coverUrl = previewCoverUrl ?? resolveArtworkUrl(track.artworkPath);
+  if (!displayTrack) return null;
+
+  const ext = displayTrack.path.split(".").pop()?.toUpperCase() || "AUDIO";
+  const coverUrl = previewCoverUrl ?? resolveArtworkUrl(displayTrack.artworkPath);
 
   const handleAutoFetchCover = async () => {
     setFetchingCover(true);
@@ -127,7 +133,7 @@ export function TagEditorDialog() {
     setIsError(false);
     try {
       await updateTags({
-        trackId: track.id,
+        trackId: displayTrack.id,
         title: title.trim(),
         artist: artist.trim() || "Unknown Artist",
         album: album.trim() || "Unknown Album",
@@ -149,8 +155,9 @@ export function TagEditorDialog() {
 
   return (
     <DialogShell
+      open={Boolean(track)}
       title="Edit Track Tags"
-      subtitle={track.path}
+      subtitle={displayTrack.path}
       onClose={() => openTagEditor(null)}
       maxWidth="max-w-[760px]"
       headerRight={
@@ -178,7 +185,7 @@ export function TagEditorDialog() {
             {coverUrl ? (
               <img
                 src={coverUrl}
-                alt={track.title}
+                alt={displayTrack.title}
                 className="w-full h-full object-cover"
                 draggable={false}
               />
@@ -189,7 +196,7 @@ export function TagEditorDialog() {
           <div className="min-w-0 flex-1 space-y-2">
             <div className="text-sm font-semibold">Cover Artwork</div>
             <div className="text-xs truncate" style={{ color: "var(--text-secondary)" }}>
-              {track.artist} · {track.album}
+              {displayTrack.artist} · {displayTrack.album}
             </div>
             <button
               type="button"

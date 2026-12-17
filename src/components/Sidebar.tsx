@@ -1,3 +1,5 @@
+import { motion } from "../motion/react";
+import { SPRING_PILL } from "../motion/presets";
 import {
   useLibraryStore,
   type LibraryTab,
@@ -28,18 +30,10 @@ export function Sidebar() {
   const libraryTab = useLibraryStore((s) => s.libraryTab);
   const scanProgress = useLibraryStore((s) => s.scanProgress);
 
-  const setActiveNav = useLibraryStore((s) => s.setActiveNav);
-  const setLibraryTab = useLibraryStore((s) => s.setLibraryTab);
-  const setSelectedPlaylistId = useLibraryStore((s) => s.setSelectedPlaylistId);
-  const setSearchQuery = useLibraryStore((s) => s.setSearchQuery);
+  const navigateTopLevel = useLibraryStore((s) => s.navigateTopLevel);
 
   const handleSelect = (item: NavItem) => {
-    setActiveNav(item.nav);
-    if (item.tab) {
-      setLibraryTab(item.tab);
-    }
-    setSelectedPlaylistId(null);
-    setSearchQuery("");
+    navigateTopLevel(item.nav, item.tab);
   };
 
   const isActiveItem = (item: NavItem) => {
@@ -69,18 +63,26 @@ export function Sidebar() {
                 key={item.id}
                 type="button"
                 onClick={() => handleSelect(item)}
-                className="w-full flex items-center gap-3 p-[14px] rounded-[18px] text-[14px] leading-[20px] font-medium transition-colors cursor-pointer hover:bg-[var(--surface-variant)]"
-                style={{
-                  backgroundColor: active ? "var(--accent-container)" : "transparent",
-                  color: active ? "var(--on-accent-container)" : "var(--text-primary)",
-                }}
+                data-active={active ? "true" : "false"}
+                className="m3-nav-item group relative overflow-hidden w-full flex items-center gap-3 p-[14px] rounded-[18px] text-[14px] leading-[20px] font-medium cursor-pointer"
               >
+                {active && (
+                  <motion.span
+                    layoutId="sidebar-active-pill"
+                    transition={SPRING_PILL}
+                    className="absolute inset-0 rounded-[18px]"
+                    style={{ backgroundColor: "var(--accent-container)" }}
+                  />
+                )}
                 <Icon
                   name={item.icon}
                   size={24}
+                  className="relative z-10 transition-transform duration-200 group-hover:scale-[1.08]"
                   style={{ color: "var(--accent)" }}
                 />
-                <span className="truncate">{item.label}</span>
+                <span className="relative z-10 truncate transition-transform duration-200 group-hover:translate-x-[2px]">
+                  {item.label}
+                </span>
               </button>
             );
           })}

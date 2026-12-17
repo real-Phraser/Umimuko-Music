@@ -22,10 +22,9 @@ export function StatsDialog() {
       .finally(() => setLoading(false));
   }, [activeDialog]);
 
-  if (activeDialog !== "stats") return null;
-
   return (
     <DialogShell
+      open={activeDialog === "stats"}
       title="Listening Stats"
       subtitle="Your playback history & top favorites"
       icon="queue"

@@ -1,5 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { api } from "../api/tauri";
+import { SPRING_ICON } from "../motion/presets";
+import { motion } from "../motion/react";
 import { useLibraryStore } from "../store/useLibraryStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { formatDuration } from "../utils/format";
@@ -210,10 +212,7 @@ export function PlayerBar() {
   const addTrackToPlaylist = useLibraryStore((s) => s.addTrackToPlaylist);
   const toggleLike = useLibraryStore((s) => s.toggleLike);
   const openDialog = useLibraryStore((s) => s.openDialog);
-  const setActiveNav = useLibraryStore((s) => s.setActiveNav);
-  const setLibraryTab = useLibraryStore((s) => s.setLibraryTab);
-  const setSelectedPlaylistId = useLibraryStore((s) => s.setSelectedPlaylistId);
-  const setSelectedAlbumId = useLibraryStore((s) => s.setSelectedAlbumId);
+  const drillInto = useLibraryStore((s) => s.drillInto);
   const setSearchQuery = useLibraryStore((s) => s.setSearchQuery);
 
   const [playlistMenuOpen, setPlaylistMenuOpen] = useState(false);
@@ -320,11 +319,12 @@ export function PlayerBar() {
                       onClick={() => {
                         const firstArtist =
                           ArtistNames.split(track.artist)[0] ?? track.artist;
-                        setSelectedAlbumId(null);
-                        setSelectedPlaylistId(null);
-                        setSearchQuery(firstArtist);
-                        setLibraryTab("artists");
-                        setActiveNav("library");
+                        setSearchQuery("");
+                        drillInto({
+                          activeNav: "library",
+                          libraryTab: "artists",
+                          selectedFilter: { kind: "artist", value: firstArtist },
+                        });
                       }}
                       className="min-w-0"
                     />
@@ -340,10 +340,14 @@ export function PlayerBar() {
                             ).find(
                               (a) => ArtistNames.key(a.title) === ArtistNames.key(track.album)
                             );
-                            setSelectedPlaylistId(null);
-                            setSelectedAlbumId(matched ? matched.id : track.album);
-                            setLibraryTab("albums");
-                            setActiveNav("library");
+                            const albumId = matched ? matched.id : track.album;
+                            setSearchQuery("");
+                            drillInto({
+                              activeNav: "library",
+                              libraryTab: "albums",
+                              selectedAlbumId: albumId,
+                              selectedFilter: { kind: "album", value: albumId },
+                            });
                           }}
                           className="min-w-0 opacity-62"
                         />
@@ -365,17 +369,20 @@ export function PlayerBar() {
             <button
               type="button"
               onClick={() => void toggleShuffle()}
-              className="relative w-9 h-9 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer"
+              className="m3-icon-btn relative w-9 h-9 rounded-full flex items-center justify-center cursor-pointer"
               style={{
                 color: shuffle ? "var(--bar-accent)" : "var(--bar-content)",
               }}
               aria-label={shuffle ? "Shuffle on" : "Shuffle off"}
               title={shuffle ? "Shuffle on" : "Shuffle off"}
             >
-              <Icon name="shuffle" size={24} />
+              <Icon name="shuffle" size={24} className="relative z-10" />
               {shuffle && (
-                <span
-                  className="absolute bottom-[1px] w-1 h-1 rounded-full"
+                <motion.span
+                  initial={{ scale: 0, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={SPRING_ICON}
+                  className="absolute bottom-[1px] w-1 h-1 rounded-full z-10"
                   style={{ backgroundColor: "var(--accent)" }}
                 />
               )}
@@ -384,12 +391,12 @@ export function PlayerBar() {
             <button
               type="button"
               onClick={() => void prevTrack()}
-              className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer"
+              className="m3-icon-btn w-10 h-10 rounded-full flex items-center justify-center cursor-pointer"
               style={{ color: "var(--bar-content)" }}
               aria-label="Previous track"
               title="Previous track"
             >
-              <Icon name="previous" size={24} />
+              <Icon name="previous" size={24} className="relative z-10" />
             </button>
 
             {/* 48dp circular Play/Pause (PlayerBar.kt line 78) */}
@@ -397,7 +404,7 @@ export function PlayerBar() {
               type="button"
               disabled={!track}
               onClick={() => void togglePlayPause()}
-              className="w-12 h-12 rounded-full flex items-center justify-center shadow-md transition-transform hover:scale-105 active:scale-95 disabled:opacity-40 cursor-pointer"
+              className="relative overflow-hidden w-12 h-12 rounded-full flex items-center justify-center shadow-md transition-transform duration-150 hover:scale-105 active:scale-95 disabled:opacity-40 cursor-pointer"
               style={{
                 backgroundColor: "var(--accent)",
                 color: "var(--on-accent)",
@@ -405,25 +412,33 @@ export function PlayerBar() {
               aria-label={isPlaying ? "Pause" : "Play"}
               title={isPlaying ? "Pause" : "Play"}
             >
-              <Icon name={isPlaying ? "pause" : "play"} size={24} />
+              <motion.span
+                key={isPlaying ? "pause" : "play"}
+                initial={{ scale: 0.72, opacity: 0.5 }}
+                animate={{ scale: 1, opacity: 1 }}
+                transition={SPRING_ICON}
+                className="relative z-10 inline-flex"
+              >
+                <Icon name={isPlaying ? "pause" : "play"} size={24} />
+              </motion.span>
             </button>
 
             <button
               type="button"
               onClick={() => void nextTrack()}
-              className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer"
+              className="m3-icon-btn w-10 h-10 rounded-full flex items-center justify-center cursor-pointer"
               style={{ color: "var(--bar-content)" }}
               aria-label="Next track"
               title="Next track"
             >
-              <Icon name="next" size={24} />
+              <Icon name="next" size={24} className="relative z-10" />
             </button>
 
             {/* Repeat with ActiveControlGlyph dot */}
             <button
               type="button"
               onClick={() => void cycleRepeat()}
-              className="relative w-9 h-9 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer"
+              className="m3-icon-btn relative w-9 h-9 rounded-full flex items-center justify-center cursor-pointer"
               style={{
                 color:
                   repeat !== "off"
@@ -436,10 +451,14 @@ export function PlayerBar() {
               <Icon
                 name={repeat === "one" ? "repeat_one" : "repeat"}
                 size={24}
+                className="relative z-10"
               />
               {repeat !== "off" && (
-                <span
-                  className="absolute bottom-[1px] w-1 h-1 rounded-full"
+                <motion.span
+                  initial={{ scale: 0, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={SPRING_ICON}
+                  className="absolute bottom-[1px] w-1 h-1 rounded-full z-10"
                   style={{ backgroundColor: "var(--accent)" }}
                 />
               )}
@@ -455,14 +474,22 @@ export function PlayerBar() {
             type="button"
             disabled={!track}
             onClick={() => track && void toggleLike(track.id)}
-            className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer disabled:opacity-40"
+            className="m3-icon-btn w-9 h-9 rounded-full flex items-center justify-center cursor-pointer disabled:opacity-40"
             style={{
               color: track?.liked ? "var(--bar-accent)" : "var(--bar-content)",
             }}
             aria-label={track?.liked ? "Unlike current track" : "Like current track"}
             title={track?.liked ? "Unlike current track" : "Like current track"}
           >
-            <Icon name={track?.liked ? "heart" : "liked"} size={24} />
+            <motion.span
+              key={track?.liked ? "liked" : "unliked"}
+              initial={{ scale: 0.76 }}
+              animate={{ scale: 1 }}
+              transition={SPRING_ICON}
+              className="relative z-10 inline-flex"
+            >
+              <Icon name={track?.liked ? "heart" : "liked"} size={24} />
+            </motion.span>
           </button>
 
           <div className="relative">
@@ -470,12 +497,12 @@ export function PlayerBar() {
               type="button"
               disabled={!track}
               onClick={() => setPlaylistMenuOpen((v) => !v)}
-              className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer disabled:opacity-40"
+              className="m3-icon-btn w-9 h-9 rounded-full flex items-center justify-center cursor-pointer disabled:opacity-40"
               style={{ color: "var(--bar-content)" }}
               aria-label="Add current track to playlist"
               title="Add current track to playlist"
             >
-              <Icon name="playlist_add" size={24} />
+              <Icon name="playlist_add" size={24} className="relative z-10" />
             </button>
 
             {playlistMenuOpen && track && (
@@ -594,19 +621,19 @@ export function PlayerBar() {
           <button
             type="button"
             onClick={() => openDialog("equalizer")}
-            className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer"
+            className="m3-icon-btn w-9 h-9 rounded-full flex items-center justify-center cursor-pointer"
             style={{ color: "var(--bar-content)" }}
             aria-label="Audio DSP & Equalizer"
             title="Audio DSP & Equalizer"
           >
-            <Icon name="levels" size={24} />
+            <Icon name="levels" size={24} className="relative z-10" />
           </button>
 
           {sleepActive ? (
             <button
               type="button"
               onClick={() => openDialog("sleepTimer")}
-              className="px-1.5 py-1 rounded-[8px] flex items-center gap-1 cursor-pointer hover:opacity-90"
+              className="m3-pill-btn px-1.5 py-1 rounded-[8px] flex items-center gap-1 cursor-pointer hover:opacity-90"
               style={{
                 backgroundColor: "var(--accent-container)",
                 color: "var(--on-accent-container)",
@@ -623,37 +650,37 @@ export function PlayerBar() {
             <button
               type="button"
               onClick={() => openDialog("sleepTimer")}
-              className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer"
+              className="m3-icon-btn w-9 h-9 rounded-full flex items-center justify-center cursor-pointer"
               style={{ color: "var(--bar-content)" }}
               aria-label="Sleep Timer"
               title="Sleep Timer"
             >
-              <Icon name="timer" size={24} />
+              <Icon name="timer" size={24} className="relative z-10" />
             </button>
           )}
 
           <button
             type="button"
             onClick={() => setQueueDrawerOpen(!queueDrawerOpen)}
-            className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer"
+            className="m3-icon-btn w-9 h-9 rounded-full flex items-center justify-center cursor-pointer"
             style={{
               color: queueDrawerOpen ? "var(--bar-accent)" : "var(--bar-content)",
             }}
             aria-label="Open playback queue"
             title="Open playback queue"
           >
-            <Icon name="queue" size={24} />
+            <Icon name="queue" size={24} className="relative z-10" />
           </button>
 
           <button
             type="button"
             onClick={() => void api.toggleMiniPlayer(true)}
-            className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer"
+            className="m3-icon-btn w-9 h-9 rounded-full flex items-center justify-center cursor-pointer"
             style={{ color: "var(--bar-content)" }}
             aria-label="Collapse to floating player"
             title="Collapse to floating player"
           >
-            <Icon name="bubble" size={24} />
+            <Icon name="bubble" size={24} className="relative z-10" />
           </button>
 
           <button
@@ -665,20 +692,20 @@ export function PlayerBar() {
               }
               setFullPlayerOpen(!fullPlayerOpen);
             }}
-            className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer disabled:opacity-40"
+            className="m3-icon-btn w-9 h-9 rounded-full flex items-center justify-center cursor-pointer disabled:opacity-40"
             style={{
               color: fullPlayerOpen ? "var(--bar-accent)" : "var(--bar-content)",
             }}
             aria-label="Open full-screen player"
             title="Open full-screen player"
           >
-            <Icon name="expand" size={24} />
+            <Icon name="expand" size={24} className="relative z-10" />
           </button>
 
           <button
             type="button"
             onClick={() => void toggleMute()}
-            className="ml-2 w-7 h-7 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer"
+            className="m3-icon-btn ml-2 w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
             style={{ color: "var(--bar-secondary)" }}
             aria-label={muted ? "Unmute" : "Mute"}
             title={muted ? "Unmute" : "Mute"}
@@ -686,6 +713,7 @@ export function PlayerBar() {
             <Icon
               name={muted || volume === 0 ? "muted" : "volume"}
               size={20}
+              className="relative z-10"
             />
           </button>
 

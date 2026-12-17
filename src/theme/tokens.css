@@ -30,6 +30,14 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: "Rubik";
+  src: url("../assets/fonts/rubik/Rubik[wght].ttf") format("truetype-variations");
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --font-sans: "Rubik", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --ease-emphasized-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1.0);
@@ -208,4 +216,247 @@ input[type="range"].umimuko-slider:hover::-webkit-slider-thumb {
 
 .dialog-motion-enter {
   animation: dialog-motion-enter 170ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+@keyframes dialog-backdrop-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.dialog-backdrop-enter {
+  animation: dialog-backdrop-enter 160ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+/* LibraryPanel.kt pageMotion: 200ms slide 28px + 0.60 -> 1.0 fade */
+@keyframes page-motion-enter {
+  0% {
+    opacity: 0.6;
+    transform: translateX(28px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.page-motion-enter {
+  animation: page-motion-enter 200ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+@keyframes page-motion-back {
+  0% {
+    opacity: 0.6;
+    transform: translateX(-28px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.page-motion-back {
+  animation: page-motion-back 200ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+/* LibraryPanel.kt searchOpen expandVertically(150ms) + fadeIn */
+@keyframes search-bar-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scaleY(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scaleY(1);
+  }
+}
+
+.search-bar-enter {
+  transform-origin: top center;
+  animation: search-bar-enter 150ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+/* Material 3 Expressive Ripple Wave & Keyframes */
+@keyframes m3-ripple-expand {
+  0% {
+    transform: scale(0);
+    opacity: 0.26;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 0;
+  }
+}
+
+.m3-ripple-wave {
+  position: absolute;
+  border-radius: 9999px;
+  pointer-events: none;
+  background: currentColor;
+  animation: m3-ripple-expand 460ms cubic-bezier(0.2, 0, 0, 1) forwards;
+  will-change: transform, opacity;
+  z-index: 0;
+}
+
+@keyframes m3-eq-pulse {
+  0%, 100% {
+    transform: scaleY(0.38);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes m3-menu-pop-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.94) translateY(-4px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@layer components {
+  /* Material 3 Sidebar & Settings Nav Item Hover/Active State Layer */
+  .m3-nav-item {
+    position: relative;
+    overflow: hidden;
+    background-color: transparent;
+    color: var(--text-primary);
+    transition:
+      background-color 160ms cubic-bezier(0.2, 0, 0, 1),
+      color 160ms cubic-bezier(0.2, 0, 0, 1),
+      transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .m3-nav-item:hover {
+    background-color: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  }
+
+  .m3-nav-item:active {
+    background-color: color-mix(in srgb, var(--text-primary) 13%, transparent);
+    transform: scale(0.98);
+  }
+
+  .m3-nav-item[data-active="true"] {
+    color: var(--on-accent-container);
+  }
+
+  .m3-nav-item[data-active="true"]:hover {
+    background-color: color-mix(in srgb, var(--on-accent-container) 8%, transparent);
+  }
+
+  /* Material 3 Expressive Micro-Interactions */
+  .m3-icon-btn {
+    position: relative;
+    overflow: hidden;
+    transition:
+      background-color 160ms cubic-bezier(0.2, 0, 0, 1),
+      color 160ms cubic-bezier(0.2, 0, 0, 1),
+      transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .m3-icon-btn:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--text-primary) 10%, transparent);
+    transform: scale(1.06);
+  }
+
+  .m3-icon-btn:active:not(:disabled) {
+    transform: scale(0.92);
+  }
+
+  .m3-pill-btn {
+    position: relative;
+    overflow: hidden;
+    transition:
+      background-color 160ms cubic-bezier(0.2, 0, 0, 1),
+      border-color 160ms cubic-bezier(0.2, 0, 0, 1),
+      color 160ms cubic-bezier(0.2, 0, 0, 1),
+      box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .m3-pill-btn:hover:not(:disabled) {
+    transform: translateY(-1px);
+  }
+
+  .m3-pill-btn:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+
+  .m3-card {
+    position: relative;
+    transition:
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 180ms ease,
+      box-shadow 220ms ease;
+  }
+
+  .m3-card:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.22);
+  }
+
+  .m3-card:active {
+    transform: translateY(-1px) scale(0.985);
+  }
+
+  .m3-card-art {
+    transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .m3-card:hover .m3-card-art {
+    transform: scale(1.045);
+  }
+
+  .m3-track-row {
+    transition:
+      background-color 150ms cubic-bezier(0.2, 0, 0, 1),
+      transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .m3-track-row:hover {
+    background-color: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  }
+
+  .m3-track-row:hover .m3-track-row-inner {
+    transform: translateX(2px);
+  }
+
+  .m3-track-row-inner {
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .m3-track-row:active {
+    transform: scale(0.995);
+  }
+
+  .m3-eq-bar {
+    transform-origin: bottom center;
+    animation: m3-eq-pulse 820ms ease-in-out infinite;
+  }
+
+  .m3-menu-pop {
+    transform-origin: top right;
+    animation: m3-menu-pop-in 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+/* Explicit in-app Reduce Animations override (never listens to OS prefers-reduced-motion) */
+:root[data-reduce-motion="true"] *,
+:root[data-reduce-motion="true"] *::before,
+:root[data-reduce-motion="true"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+:root[data-reduce-motion="true"] .m3-ripple-wave {
+  display: none !important;
 }

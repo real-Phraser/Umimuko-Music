@@ -151,18 +151,18 @@ export function MiniPlayer() {
               type="button"
               disabled={!hasPrev}
               onClick={() => void prevTrack()}
-              className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] disabled:opacity-38 cursor-pointer"
+              className="m3-icon-btn w-9 h-9 rounded-full flex items-center justify-center disabled:opacity-38 cursor-pointer"
               title="Previous track"
               aria-label="Previous track"
             >
-              <Icon name="previous" size={22} />
+              <Icon name="previous" size={22} className="relative z-10" />
             </button>
 
             <button
               type="button"
               disabled={!track}
               onClick={() => void togglePlayPause()}
-              className="w-10 h-10 rounded-full flex items-center justify-center disabled:opacity-38 cursor-pointer transition-transform active:scale-95"
+              className="relative overflow-hidden w-10 h-10 rounded-full flex items-center justify-center disabled:opacity-38 cursor-pointer transition-transform duration-150 hover:scale-105 active:scale-95"
               style={{
                 backgroundColor: "var(--accent)",
                 color: "var(--on-accent)",
@@ -170,28 +170,28 @@ export function MiniPlayer() {
               title={isPlaying ? "Pause" : "Play"}
               aria-label={isPlaying ? "Pause" : "Play"}
             >
-              <Icon name={isPlaying ? "pause" : "play"} size={24} />
+              <Icon name={isPlaying ? "pause" : "play"} size={24} className="relative z-10" />
             </button>
 
             <button
               type="button"
               disabled={!hasNext}
               onClick={() => void nextTrack()}
-              className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] disabled:opacity-38 cursor-pointer"
+              className="m3-icon-btn w-9 h-9 rounded-full flex items-center justify-center disabled:opacity-38 cursor-pointer"
               title="Next track"
               aria-label="Next track"
             >
-              <Icon name="next" size={22} />
+              <Icon name="next" size={22} className="relative z-10" />
             </button>
 
             <button
               type="button"
               onClick={() => void api.toggleMiniPlayer(false)}
-              className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer"
+              className="m3-icon-btn w-9 h-9 rounded-full flex items-center justify-center cursor-pointer"
               title="Restore player bar"
               aria-label="Restore player bar"
             >
-              <Icon name="restore" size={22} />
+              <Icon name="restore" size={22} className="relative z-10" />
             </button>
           </div>
         </div>

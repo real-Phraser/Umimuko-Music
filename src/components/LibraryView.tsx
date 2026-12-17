@@ -31,16 +31,19 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
   const playlists = useLibraryStore((s) => s.playlists);
   const homePins = useLibraryStore((s) => s.homePins);
   const selectedPlaylistId = useLibraryStore((s) => s.selectedPlaylistId);
-  const selectedAlbumId = useLibraryStore((s) => s.selectedAlbumId);
+  const selectedFilter = useLibraryStore((s) => s.selectedFilter);
+  const navHistory = useLibraryStore((s) => s.navHistory);
+  const navDirection = useLibraryStore((s) => s.navDirection);
   const searchQuery = useLibraryStore((s) => s.searchQuery);
   const sortBy = useLibraryStore((s) => s.sortBy);
   const sortDir = useLibraryStore((s) => s.sortDir);
   const scanProgress = useLibraryStore((s) => s.scanProgress);
 
   const setActiveNav = useLibraryStore((s) => s.setActiveNav);
-  const setLibraryTab = useLibraryStore((s) => s.setLibraryTab);
   const setSelectedPlaylistId = useLibraryStore((s) => s.setSelectedPlaylistId);
-  const setSelectedAlbumId = useLibraryStore((s) => s.setSelectedAlbumId);
+  const setSelectedFilter = useLibraryStore((s) => s.setSelectedFilter);
+  const drillInto = useLibraryStore((s) => s.drillInto);
+  const goBack = useLibraryStore((s) => s.goBack);
   const setSearchQuery = useLibraryStore((s) => s.setSearchQuery);
   const setSort = useLibraryStore((s) => s.setSort);
   const createPlaylist = useLibraryStore((s) => s.createPlaylist);
@@ -64,26 +67,6 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
   const [playlistSorted, setPlaylistSorted] = useState(false);
   const [openMenuTrackIndex, setOpenMenuTrackIndex] = useState<number | null>(null);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
-  const [selectedFilter, setSelectedFilter] = useState<{
-    kind: "album" | "artist" | "folder";
-    value: string;
-  } | null>(() =>
-    selectedAlbumId ? { kind: "album", value: selectedAlbumId } : null
-  );
-
-  // Sync external album selection (e.g. from HomeScreen)
-  useEffect(() => {
-    if (selectedAlbumId) {
-      setSelectedFilter({ kind: "album", value: selectedAlbumId });
-    }
-  }, [selectedAlbumId]);
-
-  // Clear local sub-filter when switching tabs at top level
-  useEffect(() => {
-    if (!selectedAlbumId) {
-      setSelectedFilter(null);
-    }
-  }, [activeNav, libraryTab, selectedAlbumId]);
 
   useEffect(() => {
     setPlaylistSorted(false);
@@ -263,15 +246,7 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
   };
 
   const handleBack = () => {
-    if (selectedFilter) {
-      setSelectedFilter(null);
-      setSelectedAlbumId(null);
-      setSearchQuery("");
-      return;
-    }
-    if (selectedPlaylistId) {
-      setSelectedPlaylistId(null);
-      setSearchQuery("");
+    if (goBack()) {
       return;
     }
     if (onBack) {
@@ -408,43 +383,62 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
       const targetKey = ArtistNames.key(albumName);
       const matched = allAlbums.find((a) => ArtistNames.key(a.title) === targetKey);
       const albumId = matched ? matched.id : albumName || "Unknown album";
-      setActiveNav("library");
-      setLibraryTab("albums");
-      setSelectedPlaylistId(null);
-      setSelectedAlbumId(albumId);
-      setSelectedFilter({
-        kind: "album",
-        value: albumId,
+      drillInto({
+        activeNav: "library",
+        libraryTab: "albums",
+        selectedPlaylistId: null,
+        selectedAlbumId: albumId,
+        selectedFilter: {
+          kind: "album",
+          value: albumId,
+        },
       });
     },
-    [allAlbums, setActiveNav, setLibraryTab, setSelectedAlbumId, setSelectedPlaylistId]
+    [allAlbums, drillInto]
   );
 
   const handleOpenArtistFromRow = useCallback(
     (artistName: string) => {
-      setActiveNav("library");
-      setLibraryTab("artists");
-      setSelectedPlaylistId(null);
-      setSelectedFilter({ kind: "artist", value: artistName || "Unknown Artist" });
+      drillInto({
+        activeNav: "library",
+        libraryTab: "artists",
+        selectedPlaylistId: null,
+        selectedFilter: { kind: "artist", value: artistName || "Unknown Artist" },
+      });
     },
-    [setActiveNav, setLibraryTab, setSelectedPlaylistId]
+    [drillInto]
   );
+
+  const showBack = canGoBack && navHistory.length > 0;
+  const backLabel = showBack ? navHistory[navHistory.length - 1].label : undefined;
 
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-[10px]">
       {/* Content Header (LibraryPanel.kt lines 431-491) */}
       <div className="flex items-center gap-2 shrink-0">
-        {canGoBack && (
+        <div
+          className="shrink-0 overflow-hidden transition-all duration-200"
+          style={{
+            width: showBack ? 40 : 0,
+            marginRight: showBack ? 0 : -8,
+            opacity: showBack ? 1 : 0,
+            transform: showBack ? "translateX(0)" : "translateX(-8px)",
+            pointerEvents: showBack ? "auto" : "none",
+            transitionTimingFunction: "cubic-bezier(0.22, 1, 0.36, 1)",
+          }}
+        >
           <button
             type="button"
+            tabIndex={showBack ? 0 : -1}
             onClick={handleBack}
-            aria-label={`Back to ${title}`}
-            className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-opacity hover:bg-[var(--surface-variant)] cursor-pointer"
+            aria-label={backLabel ? `Back to ${backLabel}` : "Back"}
+            title={backLabel ? `Back to ${backLabel}` : "Back"}
+            className="m3-icon-btn w-10 h-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer"
             style={{ color: "var(--text-primary)" }}
           >
-            <Icon name="back" size={24} />
+            <Icon name="back" size={24} className="relative z-10" />
           </button>
-        )}
+        </div>
 
         <div className="min-w-0 flex-1">
           <h1 className="text-[28px] leading-[36px] font-normal truncate">
@@ -466,27 +460,27 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
               setSearchOpen((v) => !v);
             }}
             aria-label={searchOpen ? "Close search" : "Open search"}
-            className="w-[56px] h-[40px] rounded-full flex items-center justify-center transition-opacity hover:opacity-90 cursor-pointer"
+            className="m3-pill-btn w-[56px] h-[40px] rounded-full flex items-center justify-center cursor-pointer"
             style={{
               backgroundColor: "var(--accent-container)",
               color: "var(--on-accent-container)",
             }}
           >
-            <Icon name="search" size={20} />
+            <Icon name="search" size={20} className="relative z-10" />
           </button>
 
           <button
             type="button"
             disabled={scanProgress.scanning}
             onClick={() => void handleAddFolder()}
-            className="h-10 pl-[14px] pr-[18px] rounded-full text-[14px] leading-[20px] font-medium flex items-center gap-2 transition-opacity hover:opacity-90 disabled:opacity-40 cursor-pointer"
+            className="m3-pill-btn h-10 pl-[14px] pr-[18px] rounded-full text-[14px] leading-[20px] font-medium flex items-center gap-2 disabled:opacity-40 cursor-pointer"
             style={{
               backgroundColor: "var(--accent)",
               color: "var(--on-accent)",
             }}
           >
-            <Icon name="folder" size={20} />
-            <span>Add folder</span>
+            <Icon name="folder" size={20} className="relative z-10" />
+            <span className="relative z-10">Add folder</span>
           </button>
         </div>
       </div>
@@ -494,7 +488,7 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
       {/* Expandable Search Bar (LibraryPanel.kt lines 505-523) */}
       {searchOpen && (
         <div
-          className="shrink-0 flex items-center gap-3 px-4 py-3 rounded-[24px] border border-[var(--outline-strong)] focus-within:border-[var(--accent)] transition-colors"
+          className="shrink-0 flex items-center gap-3 px-4 py-3 rounded-[24px] border border-[var(--outline-strong)] focus-within:border-[var(--accent)] transition-colors search-bar-enter"
           style={{
             backgroundColor: "var(--surface-0)",
           }}
@@ -548,9 +542,8 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
                 <button
                   type="button"
                   onClick={() => setSortMenuOpen((v) => !v)}
-                  className="h-10 px-3 rounded-full text-[12px] leading-[16px] font-medium flex items-center cursor-pointer hover:bg-[var(--surface-variant)]"
+                  className="h-10 px-3 rounded-full text-[12px] leading-[16px] font-medium flex items-center cursor-pointer hover:bg-[var(--surface-variant)] transition-colors"
                   style={{
-                    backgroundColor: "transparent",
                     border: "1px solid var(--outline-strong)",
                     color: "var(--accent)",
                   }}
@@ -568,7 +561,7 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
                       onClick={() => setSortMenuOpen(false)}
                     />
                     <div
-                      className="absolute right-0 top-11 z-40 w-48 py-1.5 rounded-xl shadow-2xl border"
+                      className="m3-menu-pop absolute right-0 top-11 z-40 w-48 py-1.5 rounded-xl shadow-2xl border"
                       style={{
                         backgroundColor: "var(--surface-3)",
                         borderColor: "var(--outline)",
@@ -627,15 +620,14 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
                   <button
                     type="button"
                     onClick={() => openDialog("duplicates")}
-                    className="h-10 px-3 rounded-full text-[12px] leading-[16px] font-medium flex items-center gap-1.5 cursor-pointer hover:bg-[var(--surface-variant)]"
+                    className="m3-pill-btn h-10 px-3 rounded-full text-[12px] leading-[16px] font-medium flex items-center gap-1.5 cursor-pointer hover:bg-[var(--surface-variant)]"
                     style={{
-                      backgroundColor: "transparent",
                       border: "1px solid var(--outline-strong)",
                       color: "var(--accent)",
                     }}
                   >
-                    <Icon name="search" size={18} />
-                    <span>Duplicates</span>
+                    <Icon name="search" size={18} className="relative z-10" />
+                    <span className="relative z-10">Duplicates</span>
                   </button>
                 )}
 
@@ -645,14 +637,14 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
                 onClick={() =>
                   void playTrack(displayedTracks[0].id, displayedTrackIds)
                 }
-                className="h-10 pl-[14px] pr-[18px] rounded-full text-[14px] leading-[20px] font-medium flex items-center gap-2 transition-opacity hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                className="m3-pill-btn h-10 pl-[14px] pr-[18px] rounded-full text-[14px] leading-[20px] font-medium flex items-center gap-2 disabled:opacity-40 cursor-pointer"
                 style={{
                   backgroundColor: "var(--accent-container)",
                   color: "var(--on-accent-container)",
                 }}
               >
-                <Icon name="play" size={20} />
-                <span>Play all</span>
+                <Icon name="play" size={20} className="relative z-10" />
+                <span className="relative z-10">Play all</span>
               </button>
             </>
           )}
@@ -737,7 +729,12 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
       )}
 
       {/* Scrollable Grid or Track List (LibraryPanel.kt lines 597-663) */}
-      <div className="relative flex-1 min-h-0 flex flex-col">
+      <div
+        key={`${selectedFilter?.kind ?? ""}:${selectedFilter?.value ?? ""}:${selectedPlaylistId ?? ""}`}
+        className={`relative flex-1 min-h-0 flex flex-col ${
+          navDirection === "back" ? "page-motion-back" : "page-motion-enter"
+        }`}
+      >
         <div ref={listScrollRef} className="flex-1 min-h-0 overflow-y-auto no-scrollbar pr-3 pb-6">
         {showGroups ? (
           visibleGroups.length === 0 ? (
@@ -776,26 +773,35 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
                   type="button"
                   onClick={() => {
                     if (libraryTab === "playlists") {
-                      setSelectedPlaylistId(group.id);
+                      drillInto({ selectedPlaylistId: group.id });
                     } else if (libraryTab === "albums") {
-                      setSelectedFilter({ kind: "album", value: group.id });
+                      drillInto({
+                        selectedAlbumId: group.id,
+                        selectedFilter: { kind: "album", value: group.id },
+                      });
                     } else if (libraryTab === "artists") {
-                      setSelectedFilter({ kind: "artist", value: group.id });
+                      drillInto({
+                        selectedFilter: { kind: "artist", value: group.id },
+                      });
                     } else if (libraryTab === "folders") {
-                      setSelectedFilter({ kind: "folder", value: group.id });
+                      drillInto({
+                        selectedFilter: { kind: "folder", value: group.id },
+                      });
                     }
                   }}
-                  className="text-center p-4 rounded-[20px] flex flex-col items-center gap-2 transition-colors hover:brightness-105 cursor-pointer"
+                  className="m3-card text-center p-4 rounded-[20px] flex flex-col items-center gap-2 cursor-pointer"
                   style={{ backgroundColor: "var(--surface-1)" }}
                 >
-                  <Artwork
-                    artworkPath={group.artworkPath}
-                    accentColor={group.accentColor}
-                    alt={group.title}
-                    size="lg"
-                    rounded="rounded-[28px]"
-                    className="!w-[112px] !h-[112px]"
-                  />
+                  <div className="overflow-hidden rounded-[28px]">
+                    <Artwork
+                      artworkPath={group.artworkPath}
+                      accentColor={group.accentColor}
+                      alt={group.title}
+                      size="lg"
+                      rounded="rounded-[28px]"
+                      className="m3-card-art !w-[112px] !h-[112px]"
+                    />
+                  </div>
                   <div className="w-full text-[14px] leading-[20px] font-medium truncate">
                     {group.title}
                   </div>

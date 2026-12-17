@@ -390,4 +390,77 @@ describe("Zustand stores and tick render isolation", () => {
     expect(useSettingsStore.getState().settings.crossfade.enabled).toBe(true);
     expect(useSettingsStore.getState().settings.crossfade.durationMs).toBe(4000);
   });
+
+  it("defaults reduceAnimations to false and persists via setReduceAnimations", async () => {
+    expect(useSettingsStore.getState().reduceAnimations).toBe(false);
+    await useSettingsStore.getState().setReduceAnimations(true);
+    expect(useSettingsStore.getState().reduceAnimations).toBe(true);
+    expect(useSettingsStore.getState().settings.reduceAnimations).toBe(true);
+    expect(api.saveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ reduceAnimations: true })
+    );
+  });
+
+  it("supports hybrid drill-down navHistory with navigateTopLevel, drillInto, and goBack", () => {
+    const lib = useLibraryStore.getState();
+    lib.navigateTopLevel("home");
+    expect(useLibraryStore.getState().navHistory).toHaveLength(0);
+
+    lib.drillInto({
+      activeNav: "library",
+      libraryTab: "albums",
+      selectedAlbumId: "Currents",
+      selectedFilter: { kind: "album", value: "Currents" },
+      fromLabel: "Home",
+    });
+
+    const afterDrill = useLibraryStore.getState();
+    expect(afterDrill.navHistory).toHaveLength(1);
+    expect(afterDrill.navHistory[0].label).toBe("Home");
+    expect(afterDrill.navDirection).toBe("forward");
+    expect(afterDrill.selectedFilter).toEqual({ kind: "album", value: "Currents" });
+
+    // Drill deeper into an artist from the album
+    afterDrill.drillInto({
+      activeNav: "library",
+      libraryTab: "artists",
+      selectedFilter: { kind: "artist", value: "Tame Impala" },
+    });
+    expect(useLibraryStore.getState().navHistory).toHaveLength(2);
+    expect(useLibraryStore.getState().navHistory[1].label).toBe("Currents");
+
+    // Go back restores album
+    expect(useLibraryStore.getState().goBack()).toBe(true);
+    expect(useLibraryStore.getState().navDirection).toBe("back");
+    expect(useLibraryStore.getState().selectedFilter).toEqual({ kind: "album", value: "Currents" });
+
+    // Go back restores Home
+    expect(useLibraryStore.getState().goBack()).toBe(true);
+    expect(useLibraryStore.getState().activeNav).toBe("home");
+    expect(useLibraryStore.getState().navHistory).toHaveLength(0);
+
+    // Go back when empty returns false
+    expect(useLibraryStore.getState().goBack()).toBe(false);
+
+    // Switching top-level tab clears history
+    useLibraryStore.getState().drillInto({
+      activeNav: "library",
+      libraryTab: "albums",
+      selectedFilter: { kind: "album", value: "Currents" },
+    });
+    expect(useLibraryStore.getState().navHistory).toHaveLength(1);
+    useLibraryStore.getState().navigateTopLevel("library", "songs");
+    expect(useLibraryStore.getState().navHistory).toHaveLength(0);
+    expect(useLibraryStore.getState().selectedFilter).toBeNull();
+  });
+
+  it("defaults lyricsSource to spicy and persists switching to metadata", async () => {
+    expect(useSettingsStore.getState().lyricsSource).toBe("spicy");
+    await useSettingsStore.getState().setLyricsSource("metadata");
+    expect(useSettingsStore.getState().lyricsSource).toBe("metadata");
+    expect(useSettingsStore.getState().settings.lyricsSource).toBe("metadata");
+    expect(api.saveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ lyricsSource: "metadata" })
+    );
+  });
 });

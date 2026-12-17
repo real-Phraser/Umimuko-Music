@@ -1,4 +1,6 @@
+import { motion } from "../motion/react";
 import { memo, useState } from "react";
+import { SPRING_ICON } from "../motion/presets";
 import { useLibraryStore } from "../store/useLibraryStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import type { Playlist, Track } from "../types/ipc";
@@ -77,7 +79,7 @@ export const TrackRow = memo(function TrackRow({
           e.preventDefault();
           setMenuOpen(true);
         }}
-        className="group relative flex items-center gap-3 p-[10px] rounded-[16px] transition-colors cursor-pointer hover:brightness-105"
+        className="m3-track-row group relative flex items-center gap-3 p-[10px] rounded-[16px] cursor-pointer"
         style={{
           backgroundColor: isActive ? "var(--accent-container)" : "var(--surface-1)",
         }}
@@ -93,7 +95,7 @@ export const TrackRow = memo(function TrackRow({
         />
 
         {/* Title, Artist · Album, Duration (LibraryPanel.kt lines 880-888) */}
-        <div className="min-w-0 flex-1 flex flex-col gap-[2px]">
+        <div className="m3-track-row-inner min-w-0 flex-1 flex flex-col gap-[2px]">
           <div
             className="text-[16px] leading-[24px] font-semibold truncate"
             style={{ color: isActive ? "var(--accent)" : "var(--text-primary)" }}
@@ -123,13 +125,33 @@ export const TrackRow = memo(function TrackRow({
         </div>
 
         {/* Active playback glyph (LibraryPanel.kt line 889) */}
-        {isActive && (
-          <Icon
-            name={isPlaying ? "levels" : "pause"}
-            size={24}
-            style={{ color: "var(--accent)" }}
-          />
-        )}
+        {isActive &&
+          (isPlaying ? (
+            <div
+              className="flex items-end gap-[3px] h-4 px-1"
+              aria-label="Playing"
+              style={{ color: "var(--accent)" }}
+            >
+              <span
+                className="m3-eq-bar w-[3px] h-3.5 rounded-full"
+                style={{ backgroundColor: "currentColor", animationDelay: "0ms" }}
+              />
+              <span
+                className="m3-eq-bar w-[3px] h-4 rounded-full"
+                style={{ backgroundColor: "currentColor", animationDelay: "180ms" }}
+              />
+              <span
+                className="m3-eq-bar w-[3px] h-3 rounded-full"
+                style={{ backgroundColor: "currentColor", animationDelay: "340ms" }}
+              />
+            </div>
+          ) : (
+            <Icon
+              name="pause"
+              size={24}
+              style={{ color: "var(--accent)" }}
+            />
+          ))}
 
         {/* Right actions: Heart + More menu (LibraryPanel.kt lines 890-912) */}
         <div
@@ -139,21 +161,29 @@ export const TrackRow = memo(function TrackRow({
           <button
             type="button"
             onClick={() => void toggleLike(track.id)}
-            className="w-10 h-10 rounded-full flex items-center justify-center transition-opacity hover:bg-[var(--surface-variant)] cursor-pointer"
+            className="m3-icon-btn w-10 h-10 rounded-full flex items-center justify-center cursor-pointer"
             style={{
               color: track.liked ? "var(--accent)" : "var(--text-primary)",
             }}
             aria-label={track.liked ? `Unlike ${track.title}` : `Like ${track.title}`}
             title={track.liked ? "Unlike" : "Like"}
           >
-            <Icon name={track.liked ? "heart" : "liked"} size={24} />
+            <motion.span
+              key={track.liked ? "liked" : "unliked"}
+              initial={{ scale: 0.78 }}
+              animate={{ scale: 1 }}
+              transition={SPRING_ICON}
+              className="relative z-10 inline-flex"
+            >
+              <Icon name={track.liked ? "heart" : "liked"} size={24} />
+            </motion.span>
           </button>
 
           <div className="relative">
             <button
               type="button"
               onClick={() => setMenuOpen((v) => !v)}
-              className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer"
+              className="m3-icon-btn w-10 h-10 rounded-full flex items-center justify-center cursor-pointer"
               style={{ color: "var(--text-primary)" }}
               aria-label="Track options"
               title="Track options"
@@ -168,7 +198,7 @@ export const TrackRow = memo(function TrackRow({
                   onClick={() => setMenuOpen(false)}
                 />
                 <div
-                  className={`absolute right-0 ${
+                  className={`m3-menu-pop absolute right-0 ${
                     openUpward ? "bottom-10" : "top-10"
                   } z-40 w-60 py-1.5 rounded-xl shadow-2xl border`}
                   style={{

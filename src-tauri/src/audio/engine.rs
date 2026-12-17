@@ -635,7 +635,7 @@ struct ActiveStream {
     resampler_in_planar: Vec<Vec<f32>>,
     resampler_out_planar: Vec<Vec<f32>>,
     time_stretcher: WsolaTimeStretcher,
-    stretched_buf: Vec<f32>,
+    pending_out: Vec<f32>,
     eq: Equalizer,
     eof_reached: bool,
 }
@@ -698,10 +698,14 @@ impl ActiveStream {
             resampler_in_planar,
             resampler_out_planar,
             time_stretcher,
-            stretched_buf: Vec::new(),
+            pending_out: Vec::new(),
             eq,
             eof_reached: false,
         })
+    }
+
+    fn is_fully_drained(&self) -> bool {
+        self.eof_reached && self.raw_in_buf.is_empty() && self.pending_out.is_empty()
     }
 
     fn reset_dsp_for_seek(&mut self, actual_ms: u64) {
@@ -709,7 +713,7 @@ impl ActiveStream {
         self.slot_frame_offset = 0;
         self.last_seen_played_frames = 0;
         self.raw_in_buf.clear();
-        self.stretched_buf.clear();
+        self.pending_out.clear();
         if let Some(r) = self.resampler.as_mut() {
             r.reset();
         }
@@ -718,7 +722,27 @@ impl ActiveStream {
         self.eof_reached = false;
     }
 
+    fn push_pending_to_prod(&mut self, prod: &mut HeapProd<f32>, device_ch: usize) -> usize {
+        if self.pending_out.is_empty() {
+            return 0;
+        }
+        let free = prod.vacant_len();
+        let max_writable = free - (free % device_ch);
+        let usable = self.pending_out.len() - (self.pending_out.len() % device_ch);
+        let to_push = usable.min(max_writable);
+        if to_push == 0 {
+            return 0;
+        }
+        let pushed = prod.push_slice(&self.pending_out[..to_push]);
+        let pushed_aligned = pushed - (pushed % device_ch);
+        if pushed_aligned > 0 {
+            self.pending_out.drain(..pushed_aligned);
+        }
+        pushed_aligned / device_ch
+    }
+
     /// Decode, map channels, resample (`rubato`), time-stretch (WSOLA), EQ, and push whole frames into `prod`.
+    /// Never discards unpushed tail samples when `prod` fills up.
     /// Returns the number of frames pushed to `prod`.
     fn fill_producer(
         &mut self,
@@ -727,9 +751,14 @@ impl ActiveStream {
         playback_rate: f32,
     ) -> usize {
         let device_ch = device_ch.max(1);
+        let mut total_pushed_frames = self.push_pending_to_prod(prod, device_ch);
+        if !self.pending_out.is_empty() || self.is_fully_drained() {
+            return total_pushed_frames;
+        }
+
         let free = prod.vacant_len();
-        if free < device_ch * 256 {
-            return 0;
+        if free < device_ch * 256 && !(self.eof_reached && !self.raw_in_buf.is_empty()) {
+            return total_pushed_frames;
         }
 
         self.time_stretcher.set_rate(playback_rate);
@@ -755,11 +784,13 @@ impl ActiveStream {
             }
         }
 
-        self.stretched_buf.clear();
+        let mut newly_produced = Vec::new();
 
         if let Some(resampler) = self.resampler.as_mut() {
             let mut processed_interleaved = Vec::new();
-            while (self.raw_in_buf.len() / device_ch) >= RESAMPLER_CHUNK_FRAMES {
+            while (self.raw_in_buf.len() / device_ch) >= RESAMPLER_CHUNK_FRAMES
+                && (processed_interleaved.is_empty() || processed_interleaved.len() < free)
+            {
                 for f in 0..RESAMPLER_CHUNK_FRAMES {
                     for c in 0..device_ch {
                         self.resampler_in_planar[c][f] = self.raw_in_buf[f * device_ch + c];
@@ -783,7 +814,7 @@ impl ActiveStream {
                 }
             }
 
-            if self.eof_reached && !self.raw_in_buf.is_empty() {
+            if self.eof_reached && !self.raw_in_buf.is_empty() && (self.raw_in_buf.len() / device_ch) < RESAMPLER_CHUNK_FRAMES {
                 let rem_frames = self.raw_in_buf.len() / device_ch;
                 if rem_frames > 0 {
                     let partial_planar: Vec<Vec<f32>> = (0..device_ch)
@@ -812,43 +843,33 @@ impl ActiveStream {
             }
 
             self.time_stretcher
-                .process(&processed_interleaved, &mut self.stretched_buf);
-            if self.eof_reached {
-                self.time_stretcher.flush(&mut self.stretched_buf);
+                .process(&processed_interleaved, &mut newly_produced);
+            if self.eof_reached && self.raw_in_buf.is_empty() {
+                self.time_stretcher.flush(&mut newly_produced);
             }
         } else {
-            let max_frames = (free / device_ch).min(4096);
+            let max_frames = (free / device_ch).clamp(256, 4096);
             let avail_frames = self.raw_in_buf.len() / device_ch;
             let take_frames = avail_frames.min(max_frames);
             if take_frames > 0 {
                 let take_samples = take_frames * device_ch;
                 self.time_stretcher
-                    .process(&self.raw_in_buf[..take_samples], &mut self.stretched_buf);
+                    .process(&self.raw_in_buf[..take_samples], &mut newly_produced);
                 self.raw_in_buf.drain(..take_samples);
             }
             if self.eof_reached && self.raw_in_buf.is_empty() {
-                self.time_stretcher.flush(&mut self.stretched_buf);
+                self.time_stretcher.flush(&mut newly_produced);
             }
         }
 
-        if self.stretched_buf.is_empty() {
-            return 0;
+        let usable = newly_produced.len() - (newly_produced.len() % device_ch);
+        if usable > 0 {
+            self.eq.process_interleaved(&mut newly_produced[..usable]);
+            self.pending_out.extend_from_slice(&newly_produced[..usable]);
         }
 
-        // Guarantee whole-frame alignment before EQ and ringbuf push.
-        let usable = self.stretched_buf.len() - (self.stretched_buf.len() % device_ch);
-        if usable == 0 {
-            return 0;
-        }
-        let max_writable_samples = free - (free % device_ch);
-        let to_push = usable.min(max_writable_samples);
-        if to_push == 0 {
-            return 0;
-        }
-
-        self.eq.process_interleaved(&mut self.stretched_buf[..to_push]);
-        let pushed = prod.push_slice(&self.stretched_buf[..to_push]);
-        pushed / device_ch
+        total_pushed_frames += self.push_pending_to_prod(prod, device_ch);
+        total_pushed_frames
     }
 
     fn update_position_ms(
@@ -1657,7 +1678,7 @@ fn run_decoder_worker(
             let mut primary_finished = false;
 
             if let Some(p) = primary.as_mut() {
-                if !p.eof_reached {
+                if !p.is_fully_drained() {
                     pushed_frames[active_slot] +=
                         p.fill_producer(&mut prods[active_slot], device_ch, playback_rate) as u64;
                 }
@@ -1707,9 +1728,9 @@ fn run_decoder_worker(
                     }
                 }
 
-                // True gapless lookahead: if primary hit EOF and no crossfade is active,
+                // True gapless lookahead: if primary fully drained and no crossfade is active,
                 // pre-open next track and append directly into active slot without flushing.
-                if p.eof_reached && secondary.is_none() && gapless_next.is_none() {
+                if p.is_fully_drained() && secondary.is_none() && gapless_next.is_none() {
                     if let Some(next_track) = queue
                         .peek_next_auto()
                         .and_then(|idx| queue.tracks().get(idx))
@@ -1774,7 +1795,7 @@ fn run_decoder_worker(
                 } else {
                     let played_in_slot = shared.played_frames[active_slot].load(Ordering::Relaxed);
                     primary_finished =
-                        p.eof_reached && played_in_slot >= pushed_frames[active_slot];
+                        p.is_fully_drained() && played_in_slot >= pushed_frames[active_slot];
                 }
             }
 
@@ -2077,5 +2098,47 @@ mod tests {
             1.0,
         );
         assert!(a1.abs() < 1e-5 && (b1 - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn test_resampler_small_ringbuf_drops_zero_frames() {
+        let wav_path = std::env::temp_dir().join(format!(
+            "umimuko_resample_ringbuf_{}.wav",
+            std::process::id()
+        ));
+        write_test_wav(&wav_path, 44100, 2, 500);
+
+        let track = TrackRef {
+            id: "test-resample-1".to_string(),
+            path: wav_path.to_string_lossy().to_string(),
+            title: "Resample Test".to_string(),
+            artist: "Umimuko".to_string(),
+            album: "Tests".to_string(),
+            duration_ms: 500,
+            artwork_path: None,
+        };
+
+        let mut stream = ActiveStream::open(&track, 48000, 2, &EqConfig::default(), 1.0)
+            .expect("open 44.1k wav for 48k output");
+        let rb = HeapRb::<f32>::new(512 * 2);
+        let (mut prod, mut cons) = rb.split();
+
+        let mut total_popped_samples = 0usize;
+        let mut pop_buf = vec![0.0_f32; 480 * 2];
+        for _ in 0..200 {
+            stream.fill_producer(&mut prod, 2, 1.0);
+            let popped = cons.pop_slice(&mut pop_buf);
+            total_popped_samples += popped;
+            if stream.is_fully_drained() && cons.is_empty() {
+                break;
+            }
+        }
+        let popped_frames = total_popped_samples / 2;
+        assert!(
+            (22_800..=25_200).contains(&popped_frames),
+            "expected ~24000 frames (500ms @ 48kHz), got {popped_frames}"
+        );
+
+        let _ = std::fs::remove_file(&wav_path);
     }
 }

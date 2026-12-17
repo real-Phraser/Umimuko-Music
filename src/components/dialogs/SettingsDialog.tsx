@@ -1,8 +1,10 @@
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+import { AnimatePresence, motion } from "../../motion/react";
 import { useEffect, useState } from "react";
 import { api, isTauriRuntime } from "../../api/tauri";
 import appIconUrl from "../../assets/branding/app-icon.png";
 import githubIconUrl from "../../assets/branding/github.png";
+import { SPRING_DIALOG, SPRING_PILL } from "../../motion/presets";
 import { useLibraryStore } from "../../store/useLibraryStore";
 import { usePlayerStore } from "../../store/usePlayerStore";
 import { useSettingsStore } from "../../store/useSettingsStore";
@@ -182,6 +184,10 @@ export function SettingsDialog() {
   const updateEqualizer = useSettingsStore((s) => s.updateEqualizer);
   const updateCrossfade = useSettingsStore((s) => s.updateCrossfade);
   const setPlaybackRate = useSettingsStore((s) => s.setPlaybackRate);
+  const reduceAnimations = useSettingsStore((s) => s.reduceAnimations);
+  const setReduceAnimations = useSettingsStore((s) => s.setReduceAnimations);
+  const lyricsSource = useSettingsStore((s) => s.lyricsSource);
+  const setLyricsSource = useSettingsStore((s) => s.setLyricsSource);
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>("audio");
   const [folderInput, setFolderInput] = useState("");
@@ -233,8 +239,7 @@ export function SettingsDialog() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeDialog, openDialog]);
 
-  if (activeDialog !== "settings") return null;
-
+  const isOpen = activeDialog === "settings";
   const currentTab = SETTINGS_TABS.find((t) => t.id === activeTab)!;
   const crossfadeSeconds = settings.crossfade.enabled
     ? settings.crossfade.durationMs / 1000
@@ -259,22 +264,34 @@ export function SettingsDialog() {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/55 backdrop-blur-[2px]"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) openDialog(null);
-      }}
-    >
-      {/* SettingsDialog.kt: widthIn(min=780dp, max=960dp), fillMaxHeight(0.88f), RoundedCornerShape(24dp) */}
-      <div
-        className="w-[min(960px,calc(100vw-48px))] md:min-w-[780px] h-[min(88vh,760px)] rounded-[24px] flex overflow-hidden adaptive-transition"
-        style={{
-          backgroundColor: "var(--surface-1)",
-          color: "var(--text-primary)",
-          border: "1px solid var(--outline)",
-          boxShadow: "var(--shadow-elevated)",
-        }}
-      >
+    <AnimatePresence>
+      {isOpen && (
+        <motion.div
+          key="settings-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/55 backdrop-blur-[2px]"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) openDialog(null);
+          }}
+        >
+          {/* SettingsDialog.kt: widthIn(min=780dp, max=960dp), fillMaxHeight(0.88f), RoundedCornerShape(24dp) */}
+          <motion.div
+            key="settings-modal"
+            initial={{ opacity: 0, scale: 0.94, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.95, y: 6 }}
+            transition={SPRING_DIALOG}
+            className="w-[min(960px,calc(100vw-48px))] md:min-w-[780px] h-[min(88vh,760px)] rounded-[24px] flex overflow-hidden adaptive-transition"
+            style={{
+              backgroundColor: "var(--surface-1)",
+              color: "var(--text-primary)",
+              border: "1px solid var(--outline)",
+              boxShadow: "var(--shadow-elevated)",
+            }}
+          >
         {/* Left Sidebar Navigation (244px so "Appearance & System" fits without truncation) */}
         <aside
           className="w-[244px] shrink-0 flex flex-col p-4 gap-1.5 border-r"
@@ -297,25 +314,31 @@ export function SettingsDialog() {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className="w-full px-3.5 py-3 rounded-[14px] flex items-center gap-3 text-left text-sm transition-colors cursor-pointer"
+                data-active={selected ? "true" : "false"}
+                className="m3-nav-item group relative overflow-hidden w-full px-3.5 py-3 rounded-[14px] flex items-center gap-3 text-left text-sm cursor-pointer"
                 style={{
-                  backgroundColor: selected ? "var(--accent-container)" : "transparent",
-                  color: selected
-                    ? "var(--on-accent-container)"
-                    : "var(--text-primary)",
                   fontWeight: selected ? 700 : 500,
                 }}
               >
+                {selected && (
+                  <motion.span
+                    layoutId="settings-tab-pill"
+                    transition={SPRING_PILL}
+                    className="absolute inset-0 rounded-[14px]"
+                    style={{ backgroundColor: "var(--accent-container)" }}
+                  />
+                )}
                 <Icon
                   name={tab.icon}
                   size={20}
+                  className="relative z-10 transition-transform duration-200 group-hover:scale-[1.08]"
                   style={{
                     color: selected
                       ? "var(--on-accent-container)"
                       : "var(--text-secondary)",
                   }}
                 />
-                <span className="truncate">{tab.title}</span>
+                <span className="relative z-10 truncate">{tab.title}</span>
               </button>
             );
           })}
@@ -349,7 +372,10 @@ export function SettingsDialog() {
 
           <div className="my-4 h-px" style={{ backgroundColor: "var(--outline)" }} />
 
-          <div className="flex-1 min-h-0 overflow-y-auto space-y-5 pr-1">
+          <div
+            key={activeTab}
+            className="flex-1 min-h-0 overflow-y-auto space-y-5 pr-1 page-motion-enter"
+          >
             {activeTab === "audio" && (
               <>
                 {/* 10-Band Equalizer Card */}
@@ -452,18 +478,26 @@ export function SettingsDialog() {
                               curve: chip.id,
                             });
                           }}
-                          className="h-8 px-3 rounded-lg text-sm font-medium cursor-pointer"
+                          data-active={selected ? "true" : "false"}
+                          className="m3-nav-item relative overflow-hidden h-8 px-3 rounded-lg text-sm font-medium cursor-pointer"
                           style={{
-                            backgroundColor: selected
-                              ? "var(--accent-container)"
-                              : "transparent",
                             color: selected
                               ? "var(--on-accent-container)"
                               : "var(--text-secondary)",
-                            border: selected ? "none" : "1px solid var(--outline-strong)",
+                            border: selected
+                              ? "1px solid transparent"
+                              : "1px solid var(--outline-strong)",
                           }}
                         >
-                          {chip.label}
+                          {selected && (
+                            <motion.span
+                              layoutId="settings-curve-pill"
+                              transition={SPRING_PILL}
+                              className="absolute inset-0 rounded-lg"
+                              style={{ backgroundColor: "var(--accent-container)" }}
+                            />
+                          )}
+                          <span className="relative z-10">{chip.label}</span>
                         </button>
                       );
                     })}
@@ -564,6 +598,58 @@ export function SettingsDialog() {
 
             {activeTab === "lyrics" && (
               <>
+                <div
+                  className="p-[18px] rounded-2xl space-y-3"
+                  style={{ backgroundColor: "var(--surface-2)" }}
+                >
+                  <div>
+                    <div className="text-base font-bold">Lyrics Source</div>
+                    <p className="text-xs mt-1" style={{ color: "var(--text-secondary)" }}>
+                      {lyricsSource === "metadata"
+                        ? "Uses embedded song metadata lyrics & local .lrc/.ttml files only"
+                        : "Fetches word-synced lyrics from SpicyLyrics with local metadata fallback"}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(
+                      [
+                        { id: "spicy", label: "SpicyLyrics" },
+                        { id: "metadata", label: "Manual (Metadata)" },
+                      ] as const
+                    ).map((chip) => {
+                      const selected = lyricsSource === chip.id;
+                      return (
+                        <button
+                          key={chip.id}
+                          type="button"
+                          onClick={() => void setLyricsSource(chip.id)}
+                          data-active={selected ? "true" : "false"}
+                          className="m3-nav-item relative overflow-hidden h-9 px-3.5 rounded-lg text-sm font-medium cursor-pointer"
+                          style={{
+                            color: selected
+                              ? "var(--on-accent-container)"
+                              : "var(--text-secondary)",
+                            border: selected
+                              ? "1px solid transparent"
+                              : "1px solid var(--outline-strong)",
+                          }}
+                        >
+                          {selected && (
+                            <motion.span
+                              layoutId="settings-lyrics-source-pill"
+                              transition={SPRING_PILL}
+                              className="absolute inset-0 rounded-lg"
+                              style={{ backgroundColor: "var(--accent-container)" }}
+                            />
+                          )}
+                          <span className="relative z-10">{chip.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div
                   className="p-[18px] rounded-2xl space-y-3"
                   style={{ backgroundColor: "var(--surface-2)" }}
@@ -833,6 +919,20 @@ export function SettingsDialog() {
                   />
                 </div>
 
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium">Reduce Animations</div>
+                    <div className="text-xs mt-0.5" style={{ color: "var(--text-secondary)" }}>
+                      Minimizes motion effects, springs, and button ripples across the app
+                    </div>
+                  </div>
+                  <M3Switch
+                    checked={reduceAnimations}
+                    onChange={(enabled) => void setReduceAnimations(enabled)}
+                    label="Reduce Animations"
+                  />
+                </div>
+
                 <div className="h-px" style={{ backgroundColor: "var(--outline)" }} />
                 <div className="text-base font-bold">System Tray &amp; Window</div>
 
@@ -1017,7 +1117,9 @@ export function SettingsDialog() {
             )}
           </div>
         </div>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

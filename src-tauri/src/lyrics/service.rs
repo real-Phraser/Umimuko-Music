@@ -21,6 +21,14 @@ const MAX_DURATION_DIFF_MS: i64 = 15_000;
 const MIN_MATCH_SCORE: i32 = 40;
 const ARTIST_STOPWORDS: &[&str] = &["the", "a", "an", "and", "of"];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LyricsSourcePreference {
+    #[default]
+    Spicy,
+    Metadata,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LyricsQuery {
@@ -31,6 +39,8 @@ pub struct LyricsQuery {
     pub track_path: Option<PathBuf>,
     pub embedded_lyrics: Option<String>,
     pub api_key: Option<String>,
+    #[serde(default)]
+    pub source_preference: LyricsSourcePreference,
 }
 
 pub struct SpicyLyricsService {
@@ -76,8 +86,13 @@ impl SpicyLyricsService {
     }
 
     fn cache_key(query: &LyricsQuery) -> String {
+        let mode = match query.source_preference {
+            LyricsSourcePreference::Spicy => "spicy",
+            LyricsSourcePreference::Metadata => "metadata",
+        };
         let raw = format!(
-            "{}::{}::{}",
+            "{}::{}::{}::{}",
+            mode,
             query.artist.trim().to_ascii_lowercase(),
             query.title.trim().to_ascii_lowercase(),
             query.album.as_deref().unwrap_or("").trim().to_ascii_lowercase()
@@ -107,12 +122,38 @@ impl SpicyLyricsService {
         }
     }
 
+    fn load_embedded_lyrics(query: &LyricsQuery) -> Option<SpicyLyrics> {
+        if let Some(ref embedded) = query.embedded_lyrics {
+            if !embedded.trim().is_empty() {
+                let parsed = SpicyLyricsParser::parse_auto(embedded, "Embedded Metadata");
+                if !parsed.lines.is_empty() {
+                    return Some(parsed);
+                }
+            }
+        } else if let Some(ref track_path) = query.track_path {
+            if let Ok(meta) = read_metadata(track_path) {
+                if let Some(embedded) = meta.embedded_lyrics {
+                    let parsed = SpicyLyricsParser::parse_auto(&embedded, "Embedded Metadata");
+                    if !parsed.lines.is_empty() {
+                        return Some(parsed);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// Resolves lyrics in priority order (matching SpicyLyricsService.kt):
-    /// 1. In-memory cache
-    /// 2. Disk cache (`spicy-lyrics-v2`)
-    /// 3. Spicy Lyrics API (`GET /v1/lyrics/{trackId}`, if `api_key` is present)
-    /// 4. Local `.ttml` / `.lrc` sidecar files
-    /// 5. Embedded audio file lyrics fallback
+    /// - When `source_preference == Metadata`:
+    ///   1. In-memory cache
+    ///   2. Embedded audio file lyrics
+    ///   3. Local `.ttml` / `.lrc` sidecar files
+    /// - When `source_preference == Spicy`:
+    ///   1. In-memory cache
+    ///   2. Disk cache (`spicy-lyrics-v2`)
+    ///   3. Spicy Lyrics API (`GET /v1/lyrics/{trackId}`, if `api_key` is present)
+    ///   4. Local `.ttml` / `.lrc` sidecar files
+    ///   5. Embedded audio file lyrics fallback
     pub async fn fetch_lyrics(&self, query: &LyricsQuery) -> Option<SpicyLyrics> {
         let key = Self::cache_key(query);
 
@@ -120,6 +161,22 @@ impl SpicyLyricsService {
             if let Some(cached) = guard.get(&key) {
                 return Some(cached.clone());
             }
+        }
+
+        if query.source_preference == LyricsSourcePreference::Metadata {
+            if let Some(embedded) = Self::load_embedded_lyrics(query) {
+                self.store_memory_cache(&key, &embedded);
+                return Some(embedded);
+            }
+            if let Some(ref track_path) = query.track_path {
+                if let Some(sidecar) = Self::load_sidecar_lyrics(track_path) {
+                    if !sidecar.lines.is_empty() {
+                        self.store_memory_cache(&key, &sidecar);
+                        return Some(sidecar);
+                    }
+                }
+            }
+            return None;
         }
 
         if let Some(disk_cached) = self.read_disk_cache(&key) {
@@ -155,24 +212,9 @@ impl SpicyLyricsService {
         }
 
         // 5. Embedded lyrics fallback (memory-only, never disk-cached)
-        if let Some(ref embedded) = query.embedded_lyrics {
-            if !embedded.trim().is_empty() {
-                let parsed = SpicyLyricsParser::parse_auto(embedded, "embedded");
-                if !parsed.lines.is_empty() {
-                    self.store_memory_cache(&key, &parsed);
-                    return Some(parsed);
-                }
-            }
-        } else if let Some(ref track_path) = query.track_path {
-            if let Ok(meta) = read_metadata(track_path) {
-                if let Some(embedded) = meta.embedded_lyrics {
-                    let parsed = SpicyLyricsParser::parse_auto(&embedded, "embedded");
-                    if !parsed.lines.is_empty() {
-                        self.store_memory_cache(&key, &parsed);
-                        return Some(parsed);
-                    }
-                }
-            }
+        if let Some(embedded) = Self::load_embedded_lyrics(query) {
+            self.store_memory_cache(&key, &embedded);
+            return Some(embedded);
         }
 
         None
@@ -1019,6 +1061,7 @@ mod tests {
             track_path: Some(track_path),
             embedded_lyrics: None,
             api_key: None,
+            source_preference: LyricsSourcePreference::default(),
         };
 
         let first = svc.fetch_lyrics(&query).await.expect("should load sidecar");
@@ -1140,6 +1183,7 @@ mod tests {
             track_path: None,
             embedded_lyrics: None,
             api_key: Some("sl_pk_test123".into()),
+            source_preference: LyricsSourcePreference::default(),
         };
 
         let lyrics = svc.fetch_lyrics(&query).await.expect("should fetch v1 lyrics");
@@ -1174,6 +1218,7 @@ mod tests {
             track_path: Some(song_path),
             embedded_lyrics: None,
             api_key: None,
+            source_preference: LyricsSourcePreference::default(),
         };
 
         let sidecar = svc.fetch_lyrics(&query).await.unwrap();
@@ -1214,6 +1259,7 @@ mod tests {
             track_path: Some(song_path),
             embedded_lyrics: None,
             api_key: None,
+            source_preference: LyricsSourcePreference::default(),
         };
 
         let res = svc.fetch_lyrics(&query).await.unwrap();
@@ -1221,6 +1267,44 @@ mod tests {
 
         svc.invalidate_cache(&query);
         assert!(svc.memory_cache.read().unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_metadata_source_preference_skips_api_and_uses_distinct_cache_key() {
+        let tmp = std::env::temp_dir().join(format!("umimuko_lyr_meta_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let svc = SpicyLyricsService::new(&tmp)
+            .with_api_base("http://127.0.0.1:9")
+            .with_itunes_base("http://127.0.0.1:9");
+
+        let meta_query = LyricsQuery {
+            title: "Meta Song".into(),
+            artist: "Meta Artist".into(),
+            album: None,
+            duration_ms: None,
+            track_path: None,
+            embedded_lyrics: Some("[00:05.00] From file metadata".into()),
+            api_key: Some("sl_pk_unused".into()),
+            source_preference: LyricsSourcePreference::Metadata,
+        };
+
+        let spicy_query = LyricsQuery {
+            source_preference: LyricsSourcePreference::Spicy,
+            ..meta_query.clone()
+        };
+
+        assert_ne!(
+            SpicyLyricsService::cache_key(&meta_query),
+            SpicyLyricsService::cache_key(&spicy_query)
+        );
+
+        let res = svc.fetch_lyrics(&meta_query).await.expect("should load metadata lyrics");
+        assert_eq!(res.source, "Embedded Metadata");
+        assert_eq!(res.lines[0].text, "From file metadata");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
