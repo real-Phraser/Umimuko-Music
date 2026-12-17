@@ -2,8 +2,6 @@ name: Release & Packaging
 
 on:
   push:
-    branches:
-      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -96,42 +94,40 @@ jobs:
           - os: windows-latest
             platform: windows
             arch: x64
-            rust_target: x86_64-pc-windows-msvc
+            rust_targets: x86_64-pc-windows-msvc
+            cache_key: x86_64-pc-windows-msvc
             bundles: msi,nsis
             artifact_name: umimuko-music-windows-x64
 
           - os: windows-11-arm
             platform: windows
             arch: arm64
-            rust_target: aarch64-pc-windows-msvc
+            rust_targets: aarch64-pc-windows-msvc
+            cache_key: aarch64-pc-windows-msvc
             bundles: nsis
             artifact_name: umimuko-music-windows-arm64
 
           - os: macos-latest
             platform: macos
-            arch: arm64
-            rust_target: aarch64-apple-darwin
+            arch: universal
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            cache_key: macos-universal
             bundles: dmg
-            artifact_name: umimuko-music-macos-arm64
-
-          - os: macos-latest
-            platform: macos
-            arch: x64
-            rust_target: x86_64-apple-darwin
-            bundles: dmg
-            artifact_name: umimuko-music-macos-x64
+            artifact_name: umimuko-music-macos
 
           - os: ubuntu-24.04
             platform: linux
             arch: x64
-            rust_target: x86_64-unknown-linux-gnu
+            rust_targets: x86_64-unknown-linux-gnu
+            cache_key: x86_64-unknown-linux-gnu
             bundles: deb,rpm,appimage
             artifact_name: umimuko-music-linux-x64
 
           - os: ubuntu-24.04-arm
             platform: linux
             arch: arm64
-            rust_target: aarch64-unknown-linux-gnu
+            rust_targets: aarch64-unknown-linux-gnu
+            cache_key: aarch64-unknown-linux-gnu
             bundles: deb,rpm
             artifact_name: umimuko-music-linux-arm64
 
@@ -167,39 +163,59 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.rust_target }}
+          targets: ${{ matrix.rust_targets }}
 
       - name: Cache Cargo & target
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
-          key: ${{ matrix.rust_target }}
+          key: ${{ matrix.cache_key }}
 
       - name: Install frontend dependencies
         run: npm ci
 
       - name: Build Tauri v2 application bundles
+        if: matrix.platform != 'macos'
         env:
           NO_STRIP: true
-        run: npx tauri build --target ${{ matrix.rust_target }} --bundles ${{ matrix.bundles }}
+        run: npx tauri build --target ${{ matrix.rust_targets }} --bundles ${{ matrix.bundles }}
+
+      - name: Build Tauri v2 application bundles (macOS arm64)
+        if: matrix.platform == 'macos'
+        run: npx tauri build --target aarch64-apple-darwin --bundles ${{ matrix.bundles }}
+
+      - name: Build Tauri v2 application bundles (macOS x64)
+        if: matrix.platform == 'macos'
+        run: npx tauri build --target x86_64-apple-darwin --bundles ${{ matrix.bundles }} --config '{"build":{"beforeBuildCommand":""}}'
 
       - name: Collect and normalize bundle artifacts
         shell: bash
         run: |
           mkdir -p dist-artifacts
-          BUNDLE_DIR="src-tauri/target/${{ matrix.rust_target }}/release/bundle"
-          find "$BUNDLE_DIR" -type f \( -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" \) | while read -r f; do
-            fname=$(basename "$f")
-            ext="${fname##*.}"
-            base="${fname%.*}"
-            if [[ "$base" != *"${{ matrix.arch }}"* ]] && [[ "$base" != *"aarch64"* ]] && [[ "$base" != *"x86_64"* ]] && [[ "$base" != *"amd64"* ]] && [[ "$base" != *"arm64"* ]]; then
-              target_name="${base}-${{ matrix.arch }}.${ext}"
-            else
-              target_name="${fname}"
-            fi
-            cp -f "$f" "dist-artifacts/$target_name"
-            echo "Staged $target_name"
-          done
+          stage_bundles() {
+            local target="$1"
+            local arch="$2"
+            local bundle_dir="src-tauri/target/${target}/release/bundle"
+            [ -d "$bundle_dir" ] || return 0
+            find "$bundle_dir" -type f \( -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" \) | while read -r f; do
+              fname=$(basename "$f")
+              ext="${fname##*.}"
+              base="${fname%.*}"
+              if [[ "$base" != *"$arch"* ]] && [[ "$base" != *"aarch64"* ]] && [[ "$base" != *"x86_64"* ]] && [[ "$base" != *"amd64"* ]] && [[ "$base" != *"arm64"* ]]; then
+                target_name="${base}-${arch}.${ext}"
+              else
+                target_name="${fname}"
+              fi
+              cp -f "$f" "dist-artifacts/$target_name"
+              echo "Staged $target_name"
+            done
+          }
+          if [[ "${{ matrix.platform }}" == "macos" ]]; then
+            stage_bundles "aarch64-apple-darwin" "arm64"
+            stage_bundles "x86_64-apple-darwin" "x64"
+          else
+            stage_bundles "${{ matrix.rust_targets }}" "${{ matrix.arch }}"
+          fi
 
       - name: Upload packages as build artifact
         uses: actions/upload-artifact@v7

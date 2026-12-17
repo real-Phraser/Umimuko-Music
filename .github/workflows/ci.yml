@@ -17,8 +17,84 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  frontend:
+    name: CI (frontend)
+    runs-on: ubuntu-24.04
+    outputs:
+      rust_changed: ${{ steps.changes.outputs.rust_changed }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Typecheck frontend
+        run: npm run typecheck
+
+      - name: Run frontend unit & component tests
+        run: npx vitest run
+
+      - name: Build frontend bundle
+        run: npm run build
+
+      - name: Detect Rust and CI workflow changes
+        id: changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          pattern='^(src-tauri/|\.github/workflows/ci\.yml$)'
+
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "rust_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            if git fetch --no-tags --depth=1 origin "${{ github.base_ref }}" 2>/dev/null; then
+              changed=$(git diff --name-only FETCH_HEAD...HEAD 2>/dev/null || git diff --name-only FETCH_HEAD HEAD 2>/dev/null || true)
+              if [[ -n "$changed" ]]; then
+                if printf '%s\n' "$changed" | grep -Eq "$pattern"; then
+                  echo "rust_changed=true" >> "$GITHUB_OUTPUT"
+                else
+                  echo "rust_changed=false" >> "$GITHUB_OUTPUT"
+                fi
+                exit 0
+              fi
+            fi
+            echo "rust_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          before="${{ github.event.before }}"
+          if [[ -n "$before" && "$before" != "0000000000000000000000000000000000000000" ]]; then
+            if ! git cat-file -e "${before}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$before" 2>/dev/null || true
+            fi
+            if git cat-file -e "${before}^{commit}" 2>/dev/null; then
+              if git diff --name-only "$before" "${{ github.sha }}" | grep -Eq "$pattern"; then
+                echo "rust_changed=true" >> "$GITHUB_OUTPUT"
+              else
+                echo "rust_changed=false" >> "$GITHUB_OUTPUT"
+              fi
+              exit 0
+            fi
+          fi
+
+          echo "rust_changed=true" >> "$GITHUB_OUTPUT"
+
+  rust:
     name: CI (${{ matrix.platform }} - ${{ matrix.arch }})
+    needs: frontend
+    if: needs.frontend.outputs.rust_changed == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -27,33 +103,33 @@ jobs:
           - os: ubuntu-24.04
             platform: linux
             arch: x64
-            rust_target: x86_64-unknown-linux-gnu
-            run_tests: true
+            rust_targets: x86_64-unknown-linux-gnu
+            cache_key: x86_64-unknown-linux-gnu
+            is_macos: false
           - os: ubuntu-24.04-arm
             platform: linux
             arch: arm64
-            rust_target: aarch64-unknown-linux-gnu
-            run_tests: true
+            rust_targets: aarch64-unknown-linux-gnu
+            cache_key: aarch64-unknown-linux-gnu
+            is_macos: false
           - os: macos-latest
             platform: macos
-            arch: arm64
-            rust_target: aarch64-apple-darwin
-            run_tests: true
-          - os: macos-latest
-            platform: macos
-            arch: x64
-            rust_target: x86_64-apple-darwin
-            run_tests: false
+            arch: universal
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            cache_key: macos-universal
+            is_macos: true
           - os: windows-latest
             platform: windows
             arch: x64
-            rust_target: x86_64-pc-windows-msvc
-            run_tests: true
+            rust_targets: x86_64-pc-windows-msvc
+            cache_key: x86_64-pc-windows-msvc
+            is_macos: false
           - os: windows-11-arm
             platform: windows
             arch: arm64
-            rust_target: aarch64-pc-windows-msvc
-            run_tests: true
+            rust_targets: aarch64-pc-windows-msvc
+            cache_key: aarch64-pc-windows-msvc
+            is_macos: false
 
     steps:
       - name: Checkout repository
@@ -77,48 +153,47 @@ jobs:
             libdbus-1-dev \
             patchelf
 
-      - name: Setup Node.js 24
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.rust_target }}
+          targets: ${{ matrix.rust_targets }}
           components: clippy
 
       - name: Cache Cargo & target
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
-          key: ${{ matrix.rust_target }}
+          key: ${{ matrix.cache_key }}
 
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Typecheck frontend
-        run: npm run typecheck
-
-      - name: Run frontend unit & component tests
-        run: npx vitest run
-
-      - name: Build frontend bundle
-        run: npm run build
+      - name: Create minimal frontend dist stub
+        shell: bash
+        run: mkdir -p dist && printf '<!doctype html><title>stub</title>\n' > dist/index.html
 
       - name: Run Rust clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --target ${{ matrix.rust_target }} -- -D warnings
+        if: ${{ !matrix.is_macos }}
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --target ${{ matrix.rust_targets }} -- -D warnings
 
       - name: Run Rust unit & integration tests
-        if: matrix.run_tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --target ${{ matrix.rust_target }}
+        if: ${{ !matrix.is_macos }}
+        run: cargo test --manifest-path src-tauri/Cargo.toml --target ${{ matrix.rust_targets }}
+
+      - name: Run Rust clippy (macOS arm64)
+        if: matrix.is_macos
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --target aarch64-apple-darwin -- -D warnings
+
+      - name: Run Rust unit & integration tests (macOS arm64)
+        if: matrix.is_macos
+        run: cargo test --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin
+
+      - name: Run Rust clippy (macOS x64)
+        if: matrix.is_macos
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --target x86_64-apple-darwin -- -D warnings
 
       - name: Verify macOS x64 test binary (cross-compiled)
-        if: ${{ !matrix.run_tests }}
+        if: matrix.is_macos
         run: |
           if arch -x86_64 /usr/bin/true 2>/dev/null; then
-            cargo test --manifest-path src-tauri/Cargo.toml --target ${{ matrix.rust_target }}
+            cargo test --manifest-path src-tauri/Cargo.toml --target x86_64-apple-darwin
           else
-            cargo test --manifest-path src-tauri/Cargo.toml --target ${{ matrix.rust_target }} --no-run
+            cargo test --manifest-path src-tauri/Cargo.toml --target x86_64-apple-darwin --no-run
           fi
