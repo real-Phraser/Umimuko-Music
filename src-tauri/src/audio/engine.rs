@@ -2027,6 +2027,21 @@ mod tests {
             }
         })) {
             Ok(engine) => {
+                fn wait_for_status(
+                    engine: &AudioEngine,
+                    expected: PlaybackStatus,
+                ) -> EngineSnapshot {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                    loop {
+                        let snap = engine.snapshot();
+                        if snap.status == expected || std::time::Instant::now() >= deadline {
+                            assert_eq!(snap.status, expected);
+                            return snap;
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                }
+
                 let track = TrackRef {
                     id: "test-wav-1".to_string(),
                     path: wav_path.to_string_lossy().to_string(),
@@ -2037,25 +2052,20 @@ mod tests {
                     artwork_path: None,
                 };
                 engine.set_queue(vec![track], Some(0), true);
-                thread::sleep(Duration::from_millis(80));
-                let snap_playing = engine.snapshot();
-                assert_eq!(snap_playing.status, PlaybackStatus::Playing);
+                let snap_playing = wait_for_status(&engine, PlaybackStatus::Playing);
                 assert_eq!(snap_playing.volume, DEFAULT_VOLUME);
 
                 engine.seek_ms(150);
                 thread::sleep(Duration::from_millis(40));
 
                 engine.pause();
-                thread::sleep(Duration::from_millis(40));
-                assert_eq!(engine.snapshot().status, PlaybackStatus::Paused);
+                wait_for_status(&engine, PlaybackStatus::Paused);
 
                 engine.play();
-                thread::sleep(Duration::from_millis(40));
-                assert_eq!(engine.snapshot().status, PlaybackStatus::Playing);
+                wait_for_status(&engine, PlaybackStatus::Playing);
 
                 engine.stop();
-                thread::sleep(Duration::from_millis(40));
-                assert_eq!(engine.snapshot().status, PlaybackStatus::Stopped);
+                wait_for_status(&engine, PlaybackStatus::Stopped);
             }
             Err(EngineError::NoOutputDevice | EngineError::Device(_)) => {}
             Err(other) => panic!("unexpected AudioEngine::new error: {other}"),
