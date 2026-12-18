@@ -1,10 +1,12 @@
 use super::{AppError, AppResult};
 use crate::library::db::Database;
-use crate::os::window_theme::apply_window_theme;
+use crate::os::window_theme::{apply_window_theme, configure_mini_player_window};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
 
 const SETTINGS_KEY_WINDOW_GEOMETRY: &str = "window_geometry";
+static MINI_PLAYER_POSITIONED: AtomicBool = AtomicBool::new(false);
 
 // ---------------------------------------------------------------------------
 // Window Geometry & Theme DTOs
@@ -84,27 +86,37 @@ pub fn toggle_mini_player(app: AppHandle, open: Option<bool>) -> AppResult<()> {
         let width: f64 = 448.0;
         let height: f64 = if cfg!(target_os = "linux") { 68.0 } else { 80.0 };
         let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(width, height)));
+        let _ = win.set_skip_taskbar(true);
+        #[cfg(not(target_os = "windows"))]
         let _ = win.set_focusable(false);
+        #[cfg(target_os = "windows")]
+        let _ = win.set_focusable(true);
+        configure_mini_player_window(&win);
 
-        // Position at BottomEnd of the current monitor's work area
-        let monitor = app
-            .get_webview_window("main")
-            .and_then(|m| m.current_monitor().ok().flatten())
-            .or_else(|| win.primary_monitor().ok().flatten());
-        if let Some(mon) = monitor {
-            let scale = mon.scale_factor();
-            let wa = mon.work_area();
-            let wa_x = wa.position.x as f64 / scale;
-            let wa_y = wa.position.y as f64 / scale;
-            let wa_w = wa.size.width as f64 / scale;
-            let wa_h = wa.size.height as f64 / scale;
-            let margin = 16.0;
-            let x = (wa_x + wa_w - width - margin).max(wa_x);
-            let y = (wa_y + wa_h - height - margin).max(wa_y);
-            let _ = win.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(x, y)));
+        // Position at BottomEnd of the current monitor's work area on first open;
+        // preserve the user's dragged position on subsequent toggles.
+        if !MINI_PLAYER_POSITIONED.swap(true, Ordering::Relaxed) {
+            let monitor = app
+                .get_webview_window("main")
+                .and_then(|m| m.current_monitor().ok().flatten())
+                .or_else(|| win.primary_monitor().ok().flatten());
+            if let Some(mon) = monitor {
+                let scale = mon.scale_factor();
+                let wa = mon.work_area();
+                let wa_x = wa.position.x as f64 / scale;
+                let wa_y = wa.position.y as f64 / scale;
+                let wa_w = wa.size.width as f64 / scale;
+                let wa_h = wa.size.height as f64 / scale;
+                let margin = 16.0;
+                let x = (wa_x + wa_w - width - margin).max(wa_x);
+                let y = (wa_y + wa_h - height - margin).max(wa_y);
+                let _ =
+                    win.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(x, y)));
+            }
         }
 
         win.show()?;
+        configure_mini_player_window(&win);
         let _ = app.emit("mini-player-state", true);
     } else {
         win.hide()?;

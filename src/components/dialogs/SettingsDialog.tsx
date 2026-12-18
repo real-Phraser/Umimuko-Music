@@ -972,6 +972,23 @@ export function SettingsDialog() {
                     label="Close to System Tray"
                   />
                 </div>
+
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium">Open Now Playing in True Fullscreen</div>
+                    <div className="text-xs mt-0.5" style={{ color: "var(--text-secondary)" }}>
+                      Automatically takes over the entire screen (hiding titlebar and taskbar) when
+                      opening Now Playing
+                    </div>
+                  </div>
+                  <M3Switch
+                    checked={Boolean(settings.fullPlayerOsFullscreen)}
+                    onChange={(fullPlayerOsFullscreen) =>
+                      void saveSettings({ ...settings, fullPlayerOsFullscreen })
+                    }
+                    label="Open Now Playing in True Fullscreen"
+                  />
+                </div>
               </>
             )}
 

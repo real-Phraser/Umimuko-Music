@@ -118,6 +118,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   startupIntro: true,
   playbackRate: 1.0,
   reduceAnimations: false,
+  fullPlayerOsFullscreen: false,
   lyricsSource: "spicy",
 };
 
@@ -1045,6 +1046,7 @@ export const api = {
   saveSettings: (settings: AppSettings) =>
     callIpc<AppSettings>("save_settings", { settings }, () => {
       mockSettings = { ...settings };
+      mockEmitter.emit("settings:updated", { ...mockSettings });
       return { ...mockSettings };
     }),
 
@@ -1111,6 +1113,13 @@ export const api = {
       return listen<string>("playback:error", (e) => cb(e.payload));
     }
     return () => {};
+  },
+
+  onSettingsUpdated: async (cb: Listener<AppSettings>): Promise<UnlistenFn> => {
+    if (isTauriRuntime()) {
+      return listen<AppSettings>("settings:updated", (e) => cb(e.payload));
+    }
+    return mockEmitter.on("settings:updated", cb);
   },
 
   openExternalUrl: async (url: string): Promise<void> => {

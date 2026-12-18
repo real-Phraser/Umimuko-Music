@@ -191,7 +191,8 @@ function animateValues(
   from: MotionValues,
   to: MotionValues,
   transition?: MotionTransition,
-  onDone?: () => void
+  onDone?: () => void,
+  fill: FillMode = "none"
 ): Animation | null {
   if (typeof el.animate !== "function") {
     onDone?.();
@@ -208,7 +209,7 @@ function animateValues(
     const anim = el.animate(keyframes, {
       duration: timing.durationMs,
       easing: timing.easing,
-      fill: "none",
+      fill,
     });
     if (onDone) {
       let called = false;
@@ -395,7 +396,8 @@ function createMotionComponent<
           animate ?? { opacity: 1, x: 0, y: 0, scale: 1 },
           exit,
           transition,
-          presence.onExitComplete
+          presence.onExitComplete,
+          "forwards"
         );
       }, [animate, exit, presence, reducedMotion, transition]);
 

@@ -36,15 +36,116 @@ extern "system" {
     fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
 }
 
-/// Gives the Windows process a stable AppUserModelID (`Umimuko.Music`) for taskbar grouping and SMTC.
+#[cfg(target_os = "windows")]
+#[link(name = "advapi32")]
+extern "system" {
+    fn RegCreateKeyExW(
+        hkey: isize,
+        lp_sub_key: *const u16,
+        reserved: u32,
+        lp_class: *const u16,
+        dw_options: u32,
+        sam_desired: u32,
+        lp_security_attributes: *const core::ffi::c_void,
+        phk_result: *mut isize,
+        lpdw_disposition: *mut u32,
+    ) -> i32;
+    fn RegSetValueExW(
+        hkey: isize,
+        lp_value_name: *const u16,
+        reserved: u32,
+        dw_type: u32,
+        lp_data: *const u8,
+        cb_data: u32,
+    ) -> i32;
+    fn RegCloseKey(hkey: isize) -> i32;
+}
+
+#[cfg(target_os = "windows")]
+fn to_wide_null(s: &str) -> Vec<u16> {
+    let mut wide: Vec<u16> = s.encode_utf16().collect();
+    wide.push(0);
+    wide
+}
+
+/// Gives the Windows process a stable AppUserModelID (`com.umimuko.music`) for taskbar grouping
+/// and SMTC, and registers its DisplayName under HKCU so Windows Control Center shows
+/// "Umimuko Music" instead of "Unknown app".
 pub fn configure_windows_aumid() {
     #[cfg(target_os = "windows")]
     {
-        let mut wide: Vec<u16> = "Umimuko.Music".encode_utf16().collect();
-        wide.push(0);
+        const AUMID: &str = "com.umimuko.music";
+        let wide_id = to_wide_null(AUMID);
         unsafe {
-            let _ = SetCurrentProcessExplicitAppUserModelID(wide.as_ptr());
+            let _ = SetCurrentProcessExplicitAppUserModelID(wide_id.as_ptr());
+
+            // Register HKCU\Software\Classes\AppUserModelId\com.umimuko.music -> DisplayName = "Umimuko Music"
+            const HKEY_CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
+            const KEY_WRITE: u32 = 0x20006;
+            const REG_SZ: u32 = 1;
+            let subkey = to_wide_null(&format!(r"Software\Classes\AppUserModelId\{AUMID}"));
+            let mut hkey: isize = 0;
+            let mut disposition: u32 = 0;
+            if RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                core::ptr::null(),
+                0,
+                KEY_WRITE,
+                core::ptr::null(),
+                &mut hkey,
+                &mut disposition,
+            ) == 0
+            {
+                let val_name = to_wide_null("DisplayName");
+                let val_data = to_wide_null("Umimuko Music");
+                let _ = RegSetValueExW(
+                    hkey,
+                    val_name.as_ptr(),
+                    0,
+                    REG_SZ,
+                    val_data.as_ptr() as *const u8,
+                    (val_data.len() * 2) as u32,
+                );
+                let _ = RegCloseKey(hkey);
+            }
         }
+    }
+}
+
+/// Removes the Windows 11 DWM rectangular border and corner rounding on the transparent
+/// frameless mini-player window so only the webview's rounded pill is visible.
+pub fn configure_mini_player_window(window: &WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(hwnd) = window.hwnd() {
+            let hwnd_val = hwnd.0 as isize;
+            const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+            const DWMWCP_DONOTROUND: u32 = 1;
+            const DWMWA_BORDER_COLOR: u32 = 34;
+            const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+            unsafe {
+                let corner_pref = DWMWCP_DONOTROUND;
+                let _ = DwmSetWindowAttribute(
+                    hwnd_val,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    &corner_pref,
+                    std::mem::size_of::<u32>() as u32,
+                );
+                let border_none = DWMWA_COLOR_NONE;
+                let _ = DwmSetWindowAttribute(
+                    hwnd_val,
+                    DWMWA_BORDER_COLOR,
+                    &border_none,
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
     }
 }
 
@@ -65,6 +166,10 @@ pub fn apply_window_theme(
 
     #[cfg(target_os = "windows")]
     {
+        if window.label() == "mini-player" {
+            configure_mini_player_window(window);
+            return;
+        }
         if let Ok(hwnd) = window.hwnd() {
             let hwnd_val = hwnd.0 as isize;
             let dark_flag: u32 = if dark { 1 } else { 0 };

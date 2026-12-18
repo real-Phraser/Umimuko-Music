@@ -233,6 +233,8 @@ interface SettingsStore {
   resetAllShortcuts: () => void;
 }
 
+let settingsListenerRegistered = false;
+
 export const useSettingsStore = create<SettingsStore>((set, get) => ({
   settings: DEFAULT_APP_SETTINGS,
   shortcutBindings: loadShortcutBindings(),
@@ -304,6 +306,25 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
       });
     } catch {
       set({ loaded: true });
+    }
+
+    if (!settingsListenerRegistered) {
+      settingsListenerRegistered = true;
+      void api.onSettingsUpdated((incoming) => {
+        if (incoming.themePreset) {
+          setStoredThemePresetId(incoming.themePreset);
+        }
+        const nextRate =
+          typeof incoming.playbackRate === "number"
+            ? clampPlaybackRate(incoming.playbackRate)
+            : get().playbackRate;
+        set({
+          settings: incoming,
+          playbackRate: nextRate,
+          reduceAnimations: Boolean(incoming.reduceAnimations),
+          lyricsSource: incoming.lyricsSource === "metadata" ? "metadata" : "spicy",
+        });
+      });
     }
   },
 

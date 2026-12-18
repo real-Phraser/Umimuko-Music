@@ -149,7 +149,7 @@ function M3Slider({
       </div>
 
       <div
-        className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-full shadow-md pointer-events-none transition-transform duration-100 group-hover:scale-110"
+        className="absolute top-1/2 w-5 h-5 rounded-full shadow-md pointer-events-none transition-transform duration-100 group-hover:scale-110"
         style={{
           left: `${pct}%`,
           backgroundColor: "var(--accent)",

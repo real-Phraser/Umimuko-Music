@@ -58,6 +58,7 @@ export type IconName =
   | "playlist_add"
   | "previous"
   | "queue"
+  | "refresh"
   | "remove"
   | "repeat"
   | "repeat_one"

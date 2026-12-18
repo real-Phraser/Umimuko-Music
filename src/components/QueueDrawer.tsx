@@ -177,6 +177,7 @@ function SortableQueueItem({
         <div className="relative shrink-0">
           <button
             type="button"
+            onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
               onToggleMenu();
@@ -198,6 +199,7 @@ function SortableQueueItem({
                 borderColor: "var(--outline-strong)",
                 color: "var(--text-primary)",
               }}
+              onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) => e.stopPropagation()}
             >
               <button
@@ -504,9 +506,11 @@ export function QueueDrawer() {
     setSelectedIndices([]);
   };
 
+  const hasPlayedTracks = hasDisplayCurrent && displayCurrentPos > 0;
+
   const handleClearPlayed = async () => {
-    if (current <= 0) return;
-    const playedIndices = Array.from({ length: current }, (_, i) => i);
+    if (!hasPlayedTracks) return;
+    const playedIndices = displayOrder.slice(0, displayCurrentPos);
     await removeFromQueue(playedIndices);
   };
 
@@ -693,6 +697,7 @@ export function QueueDrawer() {
             <div className="relative">
               <button
                 type="button"
+                onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
                   setHeaderMenuOpen((v) => !v);
@@ -711,11 +716,12 @@ export function QueueDrawer() {
                     backgroundColor: "var(--surface-3)",
                     borderColor: "var(--outline-strong)",
                   }}
+                  onMouseDown={(e) => e.stopPropagation()}
                   onClick={(e) => e.stopPropagation()}
                 >
                   <button
                     type="button"
-                    disabled={current <= 0}
+                    disabled={!hasPlayedTracks}
                     onClick={() => {
                       setHeaderMenuOpen(false);
                       void handleClearPlayed();

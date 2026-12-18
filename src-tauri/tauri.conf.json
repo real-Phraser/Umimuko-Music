@@ -28,8 +28,10 @@
         "alwaysOnTop": true,
         "decorations": false,
         "transparent": true,
+        "shadow": false,
         "resizable": false,
-        "focusable": false,
+        "focusable": true,
+        "skipTaskbar": true,
         "visible": false
       }
     ],

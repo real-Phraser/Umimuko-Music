@@ -50,11 +50,20 @@ export function MiniPlayer() {
   useEffect(() => {
     void initSettings();
     let cleanup: (() => void) | undefined;
+    let cleanupMini: (() => void) | undefined;
     void initPlayer().then((fn) => {
       cleanup = fn;
     });
+    void api.onMiniPlayerState((open) => {
+      if (open) {
+        void initSettings();
+      }
+    }).then((fn) => {
+      cleanupMini = fn;
+    });
     return () => {
       cleanup?.();
+      cleanupMini?.();
     };
   }, [initPlayer, initSettings]);
 
@@ -77,7 +86,14 @@ export function MiniPlayer() {
       >
         {/* FloatingPlayer.kt: Surface(color = colors.surfaceVariant, shape = RoundedCornerShape(50), border = 1.dp outline@16%) */}
         <div
-          className={`w-full h-full px-3 flex items-center gap-[10px] overflow-hidden adaptive-transition ${
+          data-tauri-drag-region
+          onMouseDown={(e) => {
+            if (e.button !== 0 || !isTauriRuntime()) return;
+            const target = e.target as HTMLElement | null;
+            if (target?.closest("button")) return;
+            void getCurrentWebviewWindow().startDragging().catch(() => {});
+          }}
+          className={`w-full h-full px-3 flex items-center gap-[10px] overflow-hidden adaptive-transition cursor-grab active:cursor-grabbing ${
             isLinux ? "rounded-none" : "rounded-full"
           }`}
           style={{
@@ -91,12 +107,7 @@ export function MiniPlayer() {
           {/* Draggable Track Info */}
           <div
             data-tauri-drag-region
-            onMouseDown={(e) => {
-              if (e.button === 0 && isTauriRuntime()) {
-                void getCurrentWebviewWindow().startDragging().catch(() => {});
-              }
-            }}
-            className="flex-1 min-w-0 flex items-center gap-[10px] cursor-grab active:cursor-grabbing"
+            className="flex-1 min-w-0 flex items-center gap-[10px]"
             title="Drag mini player"
           >
             {/* Artwork(44.dp, song != null, song?.coverPath) -> rounded 44/4 = 11px */}

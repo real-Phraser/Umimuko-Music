@@ -176,7 +176,12 @@ fn calculate_faded_volume(base_vol: u8, remaining_secs: u64, fade_secs: u64) -> 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     os::window_theme::configure_windows_aumid();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        restore_main_window(app);
+    }));
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
@@ -288,13 +293,15 @@ pub fn run() {
                                     if *last_ms_id != track_id {
                                         *last_ms_id = track_id;
                                         if let Some(ref tr) = track_for_main {
-                                            let _ = ms.set_metadata(
+                                            if let Err(err) = ms.set_metadata(
                                                 Some(&tr.title),
                                                 Some(&tr.artist),
                                                 Some(&tr.album),
                                                 Some(tr.duration_ms),
                                                 tr.artwork_path.as_deref(),
-                                            );
+                                            ) {
+                                                tracing::warn!("MediaSession set_metadata failed: {err}");
+                                            }
                                         } else {
                                             let _ = ms.clear();
                                         }
@@ -928,12 +935,17 @@ pub fn run() {
                         if let Some(tray) = window.app_handle().try_state::<TrayHandles>() {
                             let _ = tray.toggle_window_item.set_text("Show Window");
                         }
-                    } else if let Some(tracker) =
-                        window.app_handle().try_state::<Arc<Mutex<ListeningStatsTracker>>>()
-                    {
-                        let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-                        let mut guard = tracker.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.finalize(&db);
+                    } else {
+                        if let Some(tracker) =
+                            window.app_handle().try_state::<Arc<Mutex<ListeningStatsTracker>>>()
+                        {
+                            let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                            let mut guard = tracker.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.finalize(&db);
+                        }
+                        // Explicitly exit so the hidden mini-player window does not keep a zombie process & tray icon alive.
+                        api.prevent_close();
+                        window.app_handle().exit(0);
                     }
                 }
                 WindowEvent::Resized(_) => {

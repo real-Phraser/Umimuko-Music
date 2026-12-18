@@ -69,6 +69,8 @@ const INITIAL_QUEUE: QueueSnapshot = {
   repeat: "off",
 };
 
+let playbackStateSeq = 0;
+
 export const usePlayerStore = create<PlayerStore>((set, get) => ({
   playback: INITIAL_PLAYBACK,
   queue: INITIAL_QUEUE,
@@ -110,6 +112,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     });
 
     const unlistenState = await api.onPlaybackState((nextState) => {
+      playbackStateSeq += 1;
       const prevTrackId = get().playback.currentTrackId;
       set({ playback: nextState });
       if (nextState.currentTrackId && nextState.currentTrackId !== prevTrackId) {
@@ -146,23 +149,32 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   },
 
   togglePlayPause: async () => {
+    const seqBefore = playbackStateSeq;
     const playback = await api.togglePlayPause();
-    set({ playback });
+    if (playbackStateSeq === seqBefore) {
+      set({ playback });
+    }
   },
 
   nextTrack: async () => {
+    const seqBefore = playbackStateSeq;
     const playback = await api.nextTrack();
-    set({ playback });
-    if (playback.currentTrackId) {
-      void get().loadLyrics(playback.currentTrackId);
+    if (playbackStateSeq === seqBefore) {
+      set({ playback });
+      if (playback.currentTrackId) {
+        void get().loadLyrics(playback.currentTrackId);
+      }
     }
   },
 
   prevTrack: async () => {
+    const seqBefore = playbackStateSeq;
     const playback = await api.prevTrack();
-    set({ playback });
-    if (playback.currentTrackId) {
-      void get().loadLyrics(playback.currentTrackId);
+    if (playbackStateSeq === seqBefore) {
+      set({ playback });
+      if (playback.currentTrackId) {
+        void get().loadLyrics(playback.currentTrackId);
+      }
     }
   },
 

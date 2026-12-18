@@ -405,10 +405,17 @@ pub fn play_track(
 
 #[tauri::command]
 pub fn toggle_play_pause(state: State<'_, AppState>) -> AppResult<PlaybackStateDto> {
+    let mut pb = state.current_playback_state();
     if let Some(ref engine) = state.engine {
         engine.toggle_play_pause();
+        if pb.current_track_id.is_some() {
+            pb.status = match pb.status {
+                PlaybackStatus::Playing => PlaybackStatus::Paused,
+                PlaybackStatus::Paused | PlaybackStatus::Stopped => PlaybackStatus::Playing,
+            };
+        }
     }
-    Ok(state.current_playback_state())
+    Ok(pb)
 }
 
 #[tauri::command]

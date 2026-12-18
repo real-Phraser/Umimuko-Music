@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { api } from "../api/tauri";
+import { api, getWindowLabel } from "../api/tauri";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useSettingsStore } from "../store/useSettingsStore";
 
@@ -577,7 +577,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     root.style.setProperty("--bar-accent", rgbToHex(barAccent));
     root.style.setProperty("--player-glass", rgbToHex(variant));
 
-    void api.setWindowTheme(isDark, rgbToHex(background), rgbToHex(onSurface));
+    if (getWindowLabel() === "main") {
+      void api.setWindowTheme(isDark, rgbToHex(background), rgbToHex(onSurface));
+    }
   }, [adaptiveAccent, trackAccent, resolvedMode, presetId]);
 
   return <>{children}</>;

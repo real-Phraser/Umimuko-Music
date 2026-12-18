@@ -6,7 +6,7 @@ use super::{lock_unpoisoned, unix_now_secs, AppResult, AppState};
 use crate::library::db::Database;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 const SETTINGS_KEY_APP: &str = "app_settings";
 
@@ -85,6 +85,8 @@ pub struct AppSettingsDto {
     pub show_mini_player_on_close: bool,
     #[serde(default)]
     pub reduce_animations: bool,
+    #[serde(default)]
+    pub full_player_os_fullscreen: bool,
     #[serde(default = "default_lyrics_source")]
     pub lyrics_source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,6 +110,7 @@ impl Default for AppSettingsDto {
             playback_rate: 1.0,
             show_mini_player_on_close: false,
             reduce_animations: false,
+            full_player_os_fullscreen: false,
             lyrics_source: default_lyrics_source(),
             shortcut_bindings: None,
         }
@@ -190,6 +193,7 @@ pub fn get_settings(state: State<'_, AppState>) -> AppResult<AppSettingsDto> {
 
 #[tauri::command]
 pub fn save_settings(
+    app: AppHandle,
     state: State<'_, AppState>,
     mut settings: AppSettingsDto,
 ) -> AppResult<AppSettingsDto> {
@@ -201,6 +205,7 @@ pub fn save_settings(
     }
     let db = lock_unpoisoned(&state.db);
     save_app_settings_to_db(&db, &settings)?;
+    let _ = app.emit("settings:updated", &settings);
     Ok(settings)
 }
 

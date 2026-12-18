@@ -3,6 +3,8 @@ import type { AppSettings, PlaybackState, Playlist, QueueSnapshot, Track } from 
 
 type TickHandler = (payload: { positionMs: number; durationMs: number }) => void;
 const tickHandlers: TickHandler[] = [];
+type StateHandler = (payload: PlaybackState) => void;
+const stateHandlers: StateHandler[] = [];
 
 const mockTrack = (id: string, title = `Track ${id}`): Track => ({
   id,
@@ -91,7 +93,10 @@ vi.mock("../api/tauri", async (importOriginal) => {
         tickHandlers.push(cb);
         return () => {};
       }),
-      onPlaybackState: vi.fn(async () => () => {}),
+      onPlaybackState: vi.fn(async (cb: StateHandler) => {
+        stateHandlers.push(cb);
+        return () => {};
+      }),
       onQueueUpdated: vi.fn(async () => () => {}),
       onMiniPlayerState: vi.fn(async () => () => {}),
       onPlaybackError: vi.fn(async () => () => {}),
@@ -462,5 +467,38 @@ describe("Zustand stores and tick render isolation", () => {
     expect(api.saveSettings).toHaveBeenCalledWith(
       expect.objectContaining({ lyricsSource: "metadata" })
     );
+  });
+
+  it("ignores stale togglePlayPause IPC response when newer playback:state event arrives first", async () => {
+    stateHandlers.length = 0;
+    const unlisten = await usePlayerStore.getState().init();
+
+    let resolveToggle!: (v: PlaybackState) => void;
+    vi.mocked(api.togglePlayPause).mockReturnValueOnce(
+      new Promise<PlaybackState>((r) => {
+        resolveToggle = r;
+      })
+    );
+
+    const togglePromise = usePlayerStore.getState().togglePlayPause();
+    // Authoritative event arrives with paused status while IPC call is still in flight
+    stateHandlers[0]?.({
+      ...defaultPlayback(),
+      status: "paused",
+      currentTrackId: "t1",
+      currentTrack: mockTrack("t1"),
+    });
+    expect(usePlayerStore.getState().playback.status).toBe("paused");
+
+    // Stale IPC return resolves with old "playing" status — must NOT clobber "paused"
+    resolveToggle({
+      ...defaultPlayback(),
+      status: "playing",
+      currentTrackId: "t1",
+      currentTrack: mockTrack("t1"),
+    });
+    await togglePromise;
+    expect(usePlayerStore.getState().playback.status).toBe("paused");
+    unlisten();
   });
 });

@@ -484,7 +484,7 @@ export function SpicyLyricsView({
                   color: onBackgroundColor,
                 }}
               >
-                <Icon name="restore" size={16} />
+                <Icon name="refresh" size={16} />
                 <span>Retry</span>
               </button>
             )}
@@ -810,7 +810,7 @@ export function SpicyLyricsView({
                 style={{ color: onBackgroundColor, opacity: 0.55 }}
                 title="Refresh lyrics"
               >
-                <Icon name="restore" size={16} className="relative z-10" />
+                <Icon name="refresh" size={16} className="relative z-10" />
               </button>
             )}
           </div>

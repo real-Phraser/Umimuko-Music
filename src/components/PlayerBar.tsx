@@ -11,12 +11,13 @@ import { BouncingText } from "./BouncingText";
 import { HoverLinkText } from "./HoverLinkText";
 import { Icon } from "./Icon";
 
-/** Port of CompactProgress.kt: thin 3px track at rest, thickens with thumb on press/hover. */
+/** Port of CompactProgress.kt: thin 3px track at rest, thickens with thumb & optional timestamp preview on press/hover. */
 function CompactProgress({
   value,
   enabled,
   label,
   className = "",
+  formatTooltip,
   onPreview,
   onCommit,
 }: {
@@ -24,12 +25,14 @@ function CompactProgress({
   enabled: boolean;
   label: string;
   className?: string;
+  formatTooltip?: (fraction: number) => string;
   onPreview?: (fraction: number | null) => void;
   onCommit: (fraction: number) => void;
 }) {
   const trackRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const [hoverFraction, setHoverFraction] = useState<number | null>(null);
   const [localFraction, setLocalFraction] = useState(0);
 
   const computeFraction = useCallback((clientX: number) => {
@@ -44,8 +47,13 @@ function CompactProgress({
   const active = dragging;
   const fraction = Math.max(0, Math.min(1, active ? localFraction : value));
   const pct = fraction * 100;
-  const trackHeight = active ? 8 : hovered ? 5 : 3;
-  const showThumb = active || hovered;
+  const trackHeight = active ? 8 : hovered && enabled ? 5 : 3;
+  const showThumb = enabled && (active || hovered);
+  const tooltipFraction = active ? fraction : hoverFraction;
+  const tooltipText =
+    formatTooltip && enabled && (active || hovered) && tooltipFraction !== null
+      ? formatTooltip(tooltipFraction)
+      : null;
 
   return (
     <div
@@ -56,19 +64,43 @@ function CompactProgress({
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(fraction * 100)}
-      onPointerEnter={() => setHovered(true)}
-      onPointerLeave={() => setHovered(false)}
+      onPointerEnter={(e) => {
+        if (!enabled) return;
+        setHovered(true);
+        setHoverFraction(computeFraction(e.clientX));
+      }}
+      onPointerLeave={() => {
+        setHovered(false);
+        setHoverFraction(null);
+      }}
+      onMouseEnter={(e) => {
+        if (!enabled) return;
+        setHovered(true);
+        setHoverFraction(computeFraction(e.clientX));
+      }}
+      onMouseMove={(e) => {
+        if (!enabled) return;
+        if (!hovered) setHovered(true);
+        setHoverFraction(computeFraction(e.clientX));
+      }}
+      onMouseLeave={() => {
+        setHovered(false);
+        setHoverFraction(null);
+      }}
       onPointerDown={(e) => {
         if (!enabled) return;
         e.currentTarget.setPointerCapture(e.pointerId);
         const f = computeFraction(e.clientX);
         setDragging(true);
         setLocalFraction(f);
+        setHoverFraction(f);
         onPreview?.(f);
       }}
       onPointerMove={(e) => {
-        if (!dragging) return;
+        if (!enabled) return;
         const f = computeFraction(e.clientX);
+        setHoverFraction(f);
+        if (!dragging) return;
         setLocalFraction(f);
         onPreview?.(f);
       }}
@@ -120,9 +152,9 @@ function CompactProgress({
             backgroundColor: "var(--accent)",
           }}
         />
-        {showThumb && enabled && (
+        {showThumb && (
           <div
-            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full shadow-sm transition-transform"
+            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full shadow-sm transition-transform pointer-events-none"
             style={{
               left: `${pct}%`,
               width: active ? 14 : 11,
@@ -130,6 +162,20 @@ function CompactProgress({
               backgroundColor: "var(--accent)",
             }}
           />
+        )}
+        {tooltipText && tooltipFraction !== null && (
+          <div
+            className="absolute bottom-full mb-2 px-2 py-0.5 rounded-md text-[11px] font-semibold tabular-nums whitespace-nowrap pointer-events-none shadow-lg z-30"
+            style={{
+              left: `${(Math.min(0.96, Math.max(0.04, tooltipFraction)) * 100).toFixed(2)}%`,
+              transform: "translateX(-50%)",
+              backgroundColor: "var(--surface-3)",
+              color: "var(--text-primary)",
+              border: "1px solid var(--outline)",
+            }}
+          >
+            {tooltipText}
+          </div>
         )}
       </div>
     </div>
@@ -169,6 +215,7 @@ function PlayerBarProgress({
         enabled={hasTrack && duration > 0}
         label="Playback position"
         className="flex-1"
+        formatTooltip={(f) => formatDuration(Math.round(f * duration))}
         onPreview={setSeekPreview}
         onCommit={(f) => void seek(Math.round(f * duration))}
       />
@@ -232,7 +279,7 @@ export function PlayerBar() {
 
   return (
     <div
-      className="shrink-0 overflow-hidden"
+      className={`shrink-0 ${miniPlayerOpen ? "overflow-hidden" : "overflow-visible"}`}
       style={{
         maxHeight: miniPlayerOpen ? 0 : 180,
         opacity: miniPlayerOpen ? 0 : 1,

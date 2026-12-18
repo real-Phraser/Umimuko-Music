@@ -1,10 +1,12 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { resolveArtworkUrl } from "../api/tauri";
+import { isTauriRuntime, resolveArtworkUrl } from "../api/tauri";
 import appIconUrl from "../assets/branding/app-icon.png";
 import { FULLPLAYER_TRANSITION, SPRING_PILL } from "../motion/presets";
 import { AnimatePresence, motion } from "../motion/react";
 import { useLibraryStore } from "../store/useLibraryStore";
 import { usePlayerStore } from "../store/usePlayerStore";
+import { useSettingsStore } from "../store/useSettingsStore";
 import {
   getFixedPresetPalette,
   resolveFullPlayerAmbientColors,
@@ -275,6 +277,7 @@ function FullPlayerProgressBar({
         label="Playback position"
         accentColor={fpPrimary}
         trackColor={trackBg}
+        formatTooltip={(f) => formatDuration(Math.round(f * duration))}
         onPreview={setPreviewFraction}
         onCommit={(f) => void seek(Math.round(f * duration))}
         className="flex-1"
@@ -289,13 +292,14 @@ function FullPlayerProgressBar({
   );
 }
 
-/** Port of CompactProgress.kt: 3px line with no thumb at rest, 8px + thumb when pressed/dragged. */
+/** Port of CompactProgress.kt: 3px line at rest, thickens + shows thumb & timestamp preview on hover/drag. */
 function CompactProgress({
   value,
   enabled,
   label,
   accentColor,
   trackColor = "rgba(245, 247, 250, 0.2)",
+  formatTooltip,
   onPreview,
   onCommit,
   className = "",
@@ -305,12 +309,15 @@ function CompactProgress({
   label: string;
   accentColor: string;
   trackColor?: string;
+  formatTooltip?: (fraction: number) => string;
   onPreview?: (fraction: number | null) => void;
   onCommit: (fraction: number) => void;
   className?: string;
 }) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [pressed, setPressed] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [hoverFraction, setHoverFraction] = useState<number | null>(null);
   const [local, setLocal] = useState(value);
 
   const calcFraction = (clientX: number) => {
@@ -323,7 +330,13 @@ function CompactProgress({
   };
 
   const displayFraction = Math.min(1, Math.max(0, pressed ? local : value));
-  const thickness = pressed ? 8 : 3;
+  const showThumb = enabled && (pressed || hovered);
+  const thickness = pressed ? 8 : hovered && enabled ? 5 : 3;
+  const tooltipFraction = pressed ? displayFraction : hoverFraction;
+  const tooltipText =
+    formatTooltip && enabled && (pressed || hovered) && tooltipFraction !== null
+      ? formatTooltip(tooltipFraction)
+      : null;
 
   return (
     <div
@@ -335,17 +348,43 @@ function CompactProgress({
       aria-valuemax={100}
       aria-valuenow={Math.round(displayFraction * 100)}
       aria-disabled={!enabled}
+      onPointerEnter={(e) => {
+        if (!enabled) return;
+        setHovered(true);
+        setHoverFraction(calcFraction(e.clientX));
+      }}
+      onPointerLeave={() => {
+        setHovered(false);
+        setHoverFraction(null);
+      }}
+      onMouseEnter={(e) => {
+        if (!enabled) return;
+        setHovered(true);
+        setHoverFraction(calcFraction(e.clientX));
+      }}
+      onMouseMove={(e) => {
+        if (!enabled) return;
+        if (!hovered) setHovered(true);
+        setHoverFraction(calcFraction(e.clientX));
+      }}
+      onMouseLeave={() => {
+        setHovered(false);
+        setHoverFraction(null);
+      }}
       onPointerDown={(e) => {
         if (!enabled) return;
         e.currentTarget.setPointerCapture(e.pointerId);
         const f = calcFraction(e.clientX);
         setPressed(true);
         setLocal(f);
+        setHoverFraction(f);
         onPreview?.(f);
       }}
       onPointerMove={(e) => {
-        if (!pressed || !enabled) return;
+        if (!enabled) return;
         const f = calcFraction(e.clientX);
+        setHoverFraction(f);
+        if (!pressed) return;
         setLocal(f);
         onPreview?.(f);
       }}
@@ -401,15 +440,29 @@ function CompactProgress({
           }}
         />
         <div
-          className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full transition-transform duration-150 pointer-events-none"
+          className="absolute top-1/2 rounded-full transition-transform duration-150 pointer-events-none"
           style={{
             left: `${(displayFraction * 100).toFixed(3)}%`,
-            width: 14,
-            height: 14,
+            width: pressed ? 14 : 12,
+            height: pressed ? 14 : 12,
             backgroundColor: accentColor,
-            transform: `translate(-50%, -50%) scale(${pressed ? 1 : 0})`,
+            transform: `translate(-50%, -50%) scale(${showThumb ? 1 : 0})`,
           }}
         />
+        {tooltipText && tooltipFraction !== null && (
+          <div
+            className="absolute bottom-full mb-2.5 px-2 py-0.5 rounded-md text-[11px] font-semibold tabular-nums whitespace-nowrap pointer-events-none shadow-lg"
+            style={{
+              left: `${(Math.min(0.96, Math.max(0.04, tooltipFraction)) * 100).toFixed(2)}%`,
+              transform: "translateX(-50%)",
+              backgroundColor: "var(--surface-3)",
+              color: "var(--text-primary)",
+              border: "1px solid var(--outline)",
+            }}
+          >
+            {tooltipText}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -448,18 +501,87 @@ export function FullPlayer() {
   const createPlaylist = useLibraryStore((s) => s.createPlaylist);
   const openDialog = useLibraryStore((s) => s.openDialog);
 
+  const fullPlayerOsFullscreen = useSettingsStore(
+    (s) => Boolean(s.settings.fullPlayerOsFullscreen)
+  );
   const [showLyrics, setShowLyrics] = useState(false);
   const [playlistMenuOpen, setPlaylistMenuOpen] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState("");
+  const [isOsFullscreen, setIsOsFullscreen] = useState(false);
+  const enteredOsFullscreenRef = useRef(false);
   const [isWide, setIsWide] = useState(
     typeof window !== "undefined" ? window.innerWidth >= 840 : true
   );
 
   useEffect(() => {
-    const onResize = () => setIsWide(window.innerWidth >= 840);
+    const syncFullscreen = () => {
+      if (isTauriRuntime()) {
+        void getCurrentWindow()
+          .isFullscreen()
+          .then((fs) => setIsOsFullscreen(fs))
+          .catch(() => {});
+      } else {
+        setIsOsFullscreen(Boolean(document.fullscreenElement));
+      }
+    };
+    const onResize = () => {
+      setIsWide(window.innerWidth >= 840);
+      syncFullscreen();
+    };
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      document.removeEventListener("fullscreenchange", syncFullscreen);
+    };
   }, []);
+
+  useEffect(() => {
+    if (fullPlayerOpen) {
+      if (isTauriRuntime()) {
+        const win = getCurrentWindow();
+        void win
+          .isFullscreen()
+          .then((alreadyFs) => {
+            if (fullPlayerOsFullscreen && !alreadyFs) {
+              enteredOsFullscreenRef.current = true;
+              setIsOsFullscreen(true);
+              return win.setFullscreen(true);
+            }
+            setIsOsFullscreen(alreadyFs);
+          })
+          .catch(() => {});
+      } else {
+        const alreadyFs = Boolean(document.fullscreenElement);
+        if (fullPlayerOsFullscreen && !alreadyFs) {
+          enteredOsFullscreenRef.current = true;
+          void document.documentElement.requestFullscreen?.().catch(() => {});
+        }
+        setIsOsFullscreen(alreadyFs || fullPlayerOsFullscreen);
+      }
+    } else if (enteredOsFullscreenRef.current) {
+      enteredOsFullscreenRef.current = false;
+      setIsOsFullscreen(false);
+      if (isTauriRuntime()) {
+        void getCurrentWindow().setFullscreen(false).catch(() => {});
+      } else if (document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => {});
+      }
+    }
+  }, [fullPlayerOpen, fullPlayerOsFullscreen]);
+
+  const handleToggleOsFullscreen = () => {
+    const next = !isOsFullscreen;
+    setIsOsFullscreen(next);
+    enteredOsFullscreenRef.current = next;
+    if (isTauriRuntime()) {
+      void getCurrentWindow().setFullscreen(next).catch(() => {});
+    } else if (next) {
+      void document.documentElement.requestFullscreen?.().catch(() => {});
+    } else if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    }
+  };
 
   useEffect(() => {
     if (!fullPlayerOpen) return;
@@ -987,6 +1109,21 @@ export function FullPlayer() {
             <Icon name="lyrics" size={24} />
           </button>
 
+          <div className="w-1" />
+
+          <button
+            type="button"
+            onClick={handleToggleOsFullscreen}
+            className={`w-10 h-10 rounded-full flex items-center justify-center ${palette.isDark ? "hover:bg-white/10" : "hover:bg-black/10"} cursor-pointer`}
+            style={{
+              color: isOsFullscreen ? palette.fpPrimary : palette.onBackground,
+            }}
+            title={isOsFullscreen ? "Exit true fullscreen" : "Enter true fullscreen"}
+            aria-label={isOsFullscreen ? "Exit true fullscreen" : "Enter true fullscreen"}
+          >
+            <Icon name={isOsFullscreen ? "collapse" : "expand"} size={22} />
+          </button>
+
           <div className="w-2" />
 
           <button
@@ -995,7 +1132,7 @@ export function FullPlayer() {
             className={`px-3 py-2 rounded-full flex items-center gap-2 text-sm font-medium ${palette.isDark ? "hover:bg-white/10" : "hover:bg-black/10"} cursor-pointer`}
             style={{ color: palette.fpPrimary }}
           >
-            <Icon name="collapse" size={24} />
+            <Icon name="down" size={22} />
             <span>Back</span>
           </button>
         </header>
