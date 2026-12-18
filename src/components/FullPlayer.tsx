@@ -13,6 +13,7 @@ import {
   useThemePresetId,
 } from "../theme/ThemeProvider";
 import { formatDuration } from "../utils/format";
+import { ArtistNames } from "../utils/libraryIndex";
 import { BouncingText } from "./BouncingText";
 import { Icon } from "./Icon";
 import { SpicyLyricsView } from "./lyrics/SpicyLyricsView";
@@ -330,11 +331,11 @@ function CompactProgress({
   };
 
   const displayFraction = Math.min(1, Math.max(0, pressed ? local : value));
-  const showThumb = enabled && (pressed || hovered);
-  const thickness = pressed ? 8 : hovered && enabled ? 5 : 3;
+  const expanded = enabled && (pressed || hovered);
+  const thickness = expanded ? 8 : 3;
   const tooltipFraction = pressed ? displayFraction : hoverFraction;
   const tooltipText =
-    formatTooltip && enabled && (pressed || hovered) && tooltipFraction !== null
+    formatTooltip && expanded && tooltipFraction !== null
       ? formatTooltip(tooltipFraction)
       : null;
 
@@ -426,10 +427,11 @@ function CompactProgress({
       } ${className}`}
     >
       <div
-        className="relative w-full rounded-full transition-[height] duration-150"
+        className="relative w-full rounded-full"
         style={{
           height: thickness,
           backgroundColor: trackColor,
+          transition: "height 160ms cubic-bezier(0.22, 1, 0.36, 1)",
         }}
       >
         <div
@@ -440,18 +442,19 @@ function CompactProgress({
           }}
         />
         <div
-          className="absolute top-1/2 rounded-full transition-transform duration-150 pointer-events-none"
+          className="absolute top-1/2 rounded-full pointer-events-none"
           style={{
             left: `${(displayFraction * 100).toFixed(3)}%`,
-            width: pressed ? 14 : 12,
-            height: pressed ? 14 : 12,
+            width: 14,
+            height: 14,
             backgroundColor: accentColor,
-            transform: `translate(-50%, -50%) scale(${showThumb ? 1 : 0})`,
+            transform: `translate(-50%, -50%) scale(${expanded ? 1 : 0})`,
+            transition: "transform 160ms cubic-bezier(0.22, 1, 0.36, 1)",
           }}
         />
         {tooltipText && tooltipFraction !== null && (
           <div
-            className="absolute bottom-full mb-2.5 px-2 py-0.5 rounded-md text-[11px] font-semibold tabular-nums whitespace-nowrap pointer-events-none shadow-lg"
+            className="absolute bottom-full mb-2.5 px-2 py-0.5 rounded-md text-[11px] font-semibold tabular-nums whitespace-nowrap pointer-events-none shadow-lg z-40"
             style={{
               left: `${(Math.min(0.96, Math.max(0.04, tooltipFraction)) * 100).toFixed(2)}%`,
               transform: "translateX(-50%)",
@@ -495,18 +498,14 @@ export function FullPlayer() {
   const toggleShuffle = usePlayerStore((s) => s.toggleShuffle);
   const cycleRepeat = usePlayerStore((s) => s.cycleRepeat);
 
-  const playlists = useLibraryStore((s) => s.playlists);
   const toggleLike = useLibraryStore((s) => s.toggleLike);
-  const addTrackToPlaylist = useLibraryStore((s) => s.addTrackToPlaylist);
-  const createPlaylist = useLibraryStore((s) => s.createPlaylist);
   const openDialog = useLibraryStore((s) => s.openDialog);
+  const openPlaylistPicker = useLibraryStore((s) => s.openPlaylistPicker);
 
   const fullPlayerOsFullscreen = useSettingsStore(
     (s) => Boolean(s.settings.fullPlayerOsFullscreen)
   );
   const [showLyrics, setShowLyrics] = useState(false);
-  const [playlistMenuOpen, setPlaylistMenuOpen] = useState(false);
-  const [newPlaylistName, setNewPlaylistName] = useState("");
   const [isOsFullscreen, setIsOsFullscreen] = useState(false);
   const enteredOsFullscreenRef = useRef(false);
   const [isWide, setIsWide] = useState(
@@ -592,11 +591,10 @@ export function FullPlayer() {
     if (!fullPlayerOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (playlistMenuOpen) {
-          setPlaylistMenuOpen(false);
-        } else if (
+        if (
           !usePlayerStore.getState().queueDrawerOpen &&
-          !useLibraryStore.getState().activeDialog
+          !useLibraryStore.getState().activeDialog &&
+          !useLibraryStore.getState().playlistPickerTrackIds
         ) {
           setFullPlayerOpen(false);
         }
@@ -604,7 +602,7 @@ export function FullPlayer() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [fullPlayerOpen, playlistMenuOpen, setFullPlayerOpen]);
+  }, [fullPlayerOpen, setFullPlayerOpen]);
 
   const presetId = useThemePresetId();
   const palette = useMemo(
@@ -617,7 +615,9 @@ export function FullPlayer() {
   const effectiveVolume = muted ? 0 : volume;
   const volumePct = Math.round(effectiveVolume * 100);
   const coverUrl = resolveArtworkUrl(track?.artworkPath);
-  const artistDisplay = track ? track.artist || "Unknown artist" : "";
+  const artistDisplay = track
+    ? ArtistNames.format(track.artist, "Unknown artist")
+    : "";
 
   const handleToggleLyrics = () => {
     const next = !showLyrics;
@@ -802,90 +802,17 @@ export function FullPlayer() {
 
         {/* Right: Add to playlist, Sleep timer, Queue */}
         <div className="flex items-center relative">
-          <div className="relative">
-            <button
-              type="button"
-              disabled={!track}
-              onClick={(e) => {
-                e.stopPropagation();
-                setPlaylistMenuOpen((v) => !v);
-              }}
-              className={`w-12 h-12 rounded-full flex items-center justify-center ${palette.isDark ? "hover:bg-white/10" : "hover:bg-black/10"} disabled:opacity-38 cursor-pointer`}
-              style={{ color: palette.onBackground }}
-              title="Add to playlist"
-            >
-              <Icon name="playlist_add" size={24} />
-            </button>
-
-            {playlistMenuOpen && track && (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="absolute right-0 bottom-14 z-30 w-60 p-2 rounded-2xl shadow-2xl border"
-                style={{
-                  backgroundColor: "var(--surface-2)",
-                  borderColor: "var(--outline-strong)",
-                  color: "var(--text-primary)",
-                }}
-              >
-                <div
-                  className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider"
-                  style={{ color: "var(--text-secondary)" }}
-                >
-                  Add to playlist
-                </div>
-                <div className="max-h-44 overflow-y-auto space-y-0.5">
-                  {playlists.map((pl) => (
-                    <button
-                      key={pl.id}
-                      type="button"
-                      onClick={() => {
-                        void addTrackToPlaylist(pl.id, track.id);
-                        setPlaylistMenuOpen(false);
-                      }}
-                      className="w-full px-2.5 py-2 rounded-xl text-left text-xs hover:bg-[var(--surface-variant)] truncate cursor-pointer"
-                    >
-                      {pl.name}
-                    </button>
-                  ))}
-                </div>
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const trimmed = newPlaylistName.trim();
-                    if (!trimmed) return;
-                    void createPlaylist(trimmed, [track.id]).then(() => {
-                      setNewPlaylistName("");
-                      setPlaylistMenuOpen(false);
-                    });
-                  }}
-                  className="mt-1.5 pt-1.5 border-t flex items-center gap-1.5"
-                  style={{ borderColor: "var(--outline)" }}
-                >
-                  <input
-                    type="text"
-                    value={newPlaylistName}
-                    onChange={(e) => setNewPlaylistName(e.target.value)}
-                    placeholder="New playlist…"
-                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs outline-none"
-                    style={{
-                      backgroundColor: "var(--surface-1)",
-                      border: "1px solid var(--outline)",
-                    }}
-                  />
-                  <button
-                    type="submit"
-                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
-                    style={{
-                      backgroundColor: "var(--accent)",
-                      color: "var(--on-accent)",
-                    }}
-                  >
-                    Add
-                  </button>
-                </form>
-              </div>
-            )}
-          </div>
+          <button
+            type="button"
+            disabled={!track}
+            onClick={() => track && openPlaylistPicker([track.id])}
+            className={`w-12 h-12 rounded-full flex items-center justify-center ${palette.isDark ? "hover:bg-white/10" : "hover:bg-black/10"} disabled:opacity-38 cursor-pointer`}
+            style={{ color: palette.onBackground }}
+            title="Add to playlist"
+            aria-label="Add to playlist"
+          >
+            <Icon name="playlist_add" size={24} />
+          </button>
 
           {sleepTimerRemainingMs !== null ? (
             <button
@@ -967,18 +894,15 @@ export function FullPlayer() {
           exit={{ opacity: 0, y: 18, scale: 0.985 }}
           transition={FULLPLAYER_TRANSITION}
           className="fixed inset-0 z-40 flex flex-col overflow-hidden select-none"
-      style={
-        {
-          backgroundColor: palette.deepBg,
-          color: palette.onBackground,
-          "--fp-accent": palette.fpPrimary,
-          "--fp-on-accent": palette.fpOnPrimary,
-        } as React.CSSProperties
-      }
-      onClick={() => {
-        if (playlistMenuOpen) setPlaylistMenuOpen(false);
-      }}
-    >
+          style={
+            {
+              backgroundColor: palette.deepBg,
+              color: palette.onBackground,
+              "--fp-accent": palette.fpPrimary,
+              "--fp-on-accent": palette.fpOnPrimary,
+            } as React.CSSProperties
+          }
+        >
       <style>{`
         @keyframes fp-cover-drift {
           0% {

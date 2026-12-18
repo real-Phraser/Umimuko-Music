@@ -1,9 +1,10 @@
-use super::{AppError, AppResult};
+use super::settings::load_app_settings;
+use super::{lock_unpoisoned, AppError, AppResult, AppState};
 use crate::library::db::Database;
 use crate::os::window_theme::{apply_window_theme, configure_mini_player_window};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 const SETTINGS_KEY_WINDOW_GEOMETRY: &str = "window_geometry";
 static MINI_PLAYER_POSITIONED: AtomicBool = AtomicBool::new(false);
@@ -72,7 +73,11 @@ pub fn set_window_theme(
 }
 
 #[tauri::command]
-pub fn toggle_mini_player(app: AppHandle, open: Option<bool>) -> AppResult<()> {
+pub fn toggle_mini_player(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    open: Option<bool>,
+) -> AppResult<()> {
     let win = app
         .get_webview_window("mini-player")
         .ok_or_else(|| AppError::WindowNotFound("mini-player".to_string()))?;
@@ -83,6 +88,11 @@ pub fn toggle_mini_player(app: AppHandle, open: Option<bool>) -> AppResult<()> {
     };
 
     if should_show {
+        let remember_position = {
+            let db = lock_unpoisoned(&state.db);
+            load_app_settings(&db).remember_mini_player_position
+        };
+
         let width: f64 = 448.0;
         let height: f64 = if cfg!(target_os = "linux") { 68.0 } else { 80.0 };
         let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(width, height)));
@@ -93,13 +103,15 @@ pub fn toggle_mini_player(app: AppHandle, open: Option<bool>) -> AppResult<()> {
         let _ = win.set_focusable(true);
         configure_mini_player_window(&win);
 
-        // Position at BottomEnd of the current monitor's work area on first open;
-        // preserve the user's dragged position on subsequent toggles.
-        if !MINI_PLAYER_POSITIONED.swap(true, Ordering::Relaxed) {
-            let monitor = app
-                .get_webview_window("main")
-                .and_then(|m| m.current_monitor().ok().flatten())
-                .or_else(|| win.primary_monitor().ok().flatten());
+        let monitor = app
+            .get_webview_window("main")
+            .and_then(|m| m.current_monitor().ok().flatten())
+            .or_else(|| win.current_monitor().ok().flatten())
+            .or_else(|| win.primary_monitor().ok().flatten());
+
+        let previously_positioned = MINI_PLAYER_POSITIONED.swap(true, Ordering::Relaxed);
+        if !remember_position || !previously_positioned {
+            // Position at BottomEnd of the current monitor's work area.
             if let Some(mon) = monitor {
                 let scale = mon.scale_factor();
                 let wa = mon.work_area();
@@ -112,6 +124,25 @@ pub fn toggle_mini_player(app: AppHandle, open: Option<bool>) -> AppResult<()> {
                 let y = (wa_y + wa_h - height - margin).max(wa_y);
                 let _ =
                     win.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(x, y)));
+            }
+        } else if let (Some(mon), Ok(outer_pos)) = (monitor, win.outer_position()) {
+            // Clamp remembered position into monitor work area if off-screen.
+            let scale = mon.scale_factor();
+            let wa = mon.work_area();
+            let wa_x = wa.position.x as f64 / scale;
+            let wa_y = wa.position.y as f64 / scale;
+            let wa_w = wa.size.width as f64 / scale;
+            let wa_h = wa.size.height as f64 / scale;
+            let cur_x = outer_pos.x as f64 / scale;
+            let cur_y = outer_pos.y as f64 / scale;
+            let max_x = (wa_x + wa_w - width).max(wa_x);
+            let max_y = (wa_y + wa_h - height).max(wa_y);
+            let clamped_x = cur_x.clamp(wa_x, max_x);
+            let clamped_y = cur_y.clamp(wa_y, max_y);
+            if (clamped_x - cur_x).abs() > 1.0 || (clamped_y - cur_y).abs() > 1.0 {
+                let _ = win.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(
+                    clamped_x, clamped_y,
+                )));
             }
         }
 

@@ -14,7 +14,9 @@ import {
   setStoredThemePresetId,
 } from "../../theme/ThemeProvider";
 import type { ListeningStats } from "../../types/ipc";
+import { ArtistNames } from "../../utils/libraryIndex";
 import { Icon, type IconName } from "../Icon";
+import { getAgentationEnabled, setAgentationEnabled } from "../DevAgentation";
 import { getStartupIntroEnabled, setStartupIntroEnabled } from "../StartupIntro";
 import { getShowRomanizedPref, setShowRomanizedPref } from "../lyrics/SpicyLyricsView";
 import { KeybindingsTab } from "./KeybindingsTab";
@@ -203,6 +205,9 @@ export function SettingsDialog() {
   );
   const [introEnabled, setIntroEnabled] = useState<boolean>(
     () => settings.startupIntro ?? getStartupIntroEnabled()
+  );
+  const [agentationOn, setAgentationOn] = useState<boolean>(() =>
+    getAgentationEnabled()
   );
   const [stats, setStats] = useState<ListeningStats | null>(null);
 
@@ -989,6 +994,44 @@ export function SettingsDialog() {
                     label="Open Now Playing in True Fullscreen"
                   />
                 </div>
+
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium">Remember Mini Player Position</div>
+                    <div className="text-xs mt-0.5" style={{ color: "var(--text-secondary)" }}>
+                      Keeps the floating mini player where you dragged it during the session instead
+                      of resetting to the bottom-right corner
+                    </div>
+                  </div>
+                  <M3Switch
+                    checked={Boolean(settings.rememberMiniPlayerPosition)}
+                    onChange={(rememberMiniPlayerPosition) =>
+                      void saveSettings({ ...settings, rememberMiniPlayerPosition })
+                    }
+                    label="Remember Mini Player Position"
+                  />
+                </div>
+
+                <div className="h-px" style={{ backgroundColor: "var(--outline)" }} />
+                <div className="text-base font-bold">Developer &amp; Diagnostics</div>
+
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium">Interactive UI Bug Reporter (Agentation)</div>
+                    <div className="text-xs mt-0.5" style={{ color: "var(--text-secondary)" }}>
+                      Shows a floating annotation toolbar to click any UI box or button and copy
+                      structured feedback for AI agents
+                    </div>
+                  </div>
+                  <M3Switch
+                    checked={agentationOn}
+                    onChange={(next) => {
+                      setAgentationOn(next);
+                      setAgentationEnabled(next);
+                    }}
+                    label="Interactive UI Bug Reporter (Agentation)"
+                  />
+                </div>
               </>
             )}
 
@@ -1069,7 +1112,7 @@ export function SettingsDialog() {
                       style={{ backgroundColor: "var(--surface-2)" }}
                     >
                       <span className="text-sm font-semibold truncate">
-                        #{idx + 1} &nbsp;{item.artist}
+                        #{idx + 1} &nbsp;{ArtistNames.format(item.artist, item.artist)}
                       </span>
                       <span
                         className="text-xs font-medium tabular-nums shrink-0"

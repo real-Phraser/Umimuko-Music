@@ -4,6 +4,7 @@ import { useLibraryStore } from "../../store/useLibraryStore";
 import { usePlayerStore } from "../../store/usePlayerStore";
 import type { DuplicateGroup } from "../../types/ipc";
 import { formatBytes } from "../../utils/format";
+import { ArtistNames } from "../../utils/libraryIndex";
 import { DialogShell } from "./DialogShell";
 
 function fileExt(path: string): string {
@@ -191,7 +192,7 @@ export function DuplicatesDialog() {
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="text-xs font-medium">
-                          {keeper.artist} · {fileExt(keeper.path)} ·{" "}
+                          {ArtistNames.format(keeper.artist, "Unknown artist")} · {fileExt(keeper.path)} ·{" "}
                           {formatBytes(keeper.fileSize)}
                         </div>
                         <div
@@ -214,7 +215,7 @@ export function DuplicatesDialog() {
                         >
                           <div className="min-w-0 flex-1">
                             <div className="text-xs">
-                              {cand.artist} · {fileExt(cand.path)} ·{" "}
+                              {ArtistNames.format(cand.artist, "Unknown artist")} · {fileExt(cand.path)} ·{" "}
                               {formatBytes(cand.fileSize)}
                             </div>
                             <div

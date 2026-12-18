@@ -5,6 +5,7 @@ import { MotionConfig, motion } from "./motion/react";
 import { useEffect, useMemo, useState } from "react";
 import appIconUrl from "./assets/branding/app-icon.png";
 import { getWindowLabel, isTauriRuntime } from "./api/tauri";
+import { DevAgentation, isAgentationElement } from "./components/DevAgentation";
 import { FullPlayer } from "./components/FullPlayer";
 import { HomeScreen } from "./components/HomeScreen";
 import { Icon } from "./components/Icon";
@@ -13,6 +14,7 @@ import { PlayerBar } from "./components/PlayerBar";
 import { QueueDrawer } from "./components/QueueDrawer";
 import { Sidebar, SIDEBAR_NAV_ITEMS, type NavItem } from "./components/Sidebar";
 import { StartupIntro, getStartupIntroEnabled } from "./components/StartupIntro";
+import { AddToPlaylistDialog } from "./components/dialogs/AddToPlaylistDialog";
 import { DuplicatesDialog } from "./components/dialogs/DuplicatesDialog";
 import { EqualizerDialog } from "./components/dialogs/EqualizerDialog";
 import { SettingsDialog } from "./components/dialogs/SettingsDialog";
@@ -81,14 +83,19 @@ function MainWindow() {
   // Global Back navigation: Mouse side button 4 + Cmd+[ (macOS) / Alt+ArrowLeft (Win/Linux)
   useEffect(() => {
     const mac = isMacPlatform();
-    const isTextInputFocused = (target: HTMLElement | null): boolean =>
-      Boolean(
-        target &&
-          (target.tagName === "INPUT" ||
-            target.tagName === "TEXTAREA" ||
-            target.tagName === "SELECT" ||
-            target.isContentEditable)
-      );
+    const isEditableEvent = (e: KeyboardEvent): boolean => {
+      const path = typeof e.composedPath === "function" ? e.composedPath() : [e.target];
+      return path.some((node) => {
+        if (isAgentationElement(node)) return true;
+        if (!(node instanceof HTMLElement)) return false;
+        return (
+          node.tagName === "INPUT" ||
+          node.tagName === "TEXTAREA" ||
+          node.tagName === "SELECT" ||
+          node.isContentEditable
+        );
+      });
+    };
 
     const onMouseUp = (e: MouseEvent) => {
       if (e.button === 3 && useLibraryStore.getState().navHistory.length > 0) {
@@ -99,7 +106,7 @@ function MainWindow() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (activeDialog || usePlayerStore.getState().fullPlayerOpen) return;
-      if (isTextInputFocused(e.target as HTMLElement | null)) return;
+      if (isEditableEvent(e)) return;
       const isBackShortcut = mac
         ? e.metaKey && !e.ctrlKey && !e.altKey && e.code === "BracketLeft"
         : e.altKey && !e.ctrlKey && !e.metaKey && e.code === "ArrowLeft";
@@ -245,21 +252,32 @@ function MainWindow() {
       "Comma",
     ]);
 
-    const isTextInputFocused = (target: HTMLElement | null): boolean =>
-      Boolean(
-        target &&
-          (target.tagName === "INPUT" ||
-            target.tagName === "TEXTAREA" ||
-            target.tagName === "SELECT" ||
-            target.isContentEditable)
-      );
+    const isEditableShortcutEvent = (e: KeyboardEvent): boolean => {
+      const path = typeof e.composedPath === "function" ? e.composedPath() : [e.target];
+      return path.some((node) => {
+        if (isAgentationElement(node)) return true;
+        if (!(node instanceof HTMLElement)) return false;
+        return (
+          node.tagName === "INPUT" ||
+          node.tagName === "TEXTAREA" ||
+          node.tagName === "SELECT" ||
+          node.isContentEditable
+        );
+      });
+    };
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (macOs && e.metaKey && !e.ctrlKey && !e.altKey && macSystemCodes.has(e.code)) {
         return;
       }
 
-      const textInputActive = isTextInputFocused(e.target as HTMLElement | null);
+      if (
+        typeof e.composedPath === "function" &&
+        e.composedPath().some((node) => isAgentationElement(node))
+      ) {
+        return;
+      }
+      const textInputActive = isEditableShortcutEvent(e);
 
       for (const action of SHORTCUT_ACTIONS) {
         const combo = shortcutBindings[action];
@@ -410,6 +428,7 @@ function MainWindow() {
         <FullPlayer />
 
         {/* Dialogs */}
+        <AddToPlaylistDialog />
         <EqualizerDialog />
         <TagEditorDialog />
         <DuplicatesDialog />
@@ -418,6 +437,7 @@ function MainWindow() {
         <SettingsDialog />
 
         {showIntro && <StartupIntro onFinished={() => setShowIntro(false)} />}
+        <DevAgentation />
       </div>
     </ThemeProvider>
   );

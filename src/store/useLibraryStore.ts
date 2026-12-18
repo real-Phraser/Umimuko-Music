@@ -100,6 +100,7 @@ interface LibraryStore {
 
   activeDialog: DialogType;
   tagEditorTrack: Track | null;
+  playlistPickerTrackIds: string[] | null;
 
   init: () => Promise<() => void>;
   refreshLibrary: () => Promise<void>;
@@ -113,6 +114,7 @@ interface LibraryStore {
   createPlaylist: (name: string, trackIds?: string[]) => Promise<Playlist>;
   renamePlaylist: (playlistId: string, name: string) => Promise<void>;
   addTrackToPlaylist: (playlistId: string, trackId: string) => Promise<void>;
+  addTracksToPlaylist: (playlistId: string, trackIds: string[]) => Promise<void>;
   removeTrackFromPlaylist: (playlistId: string, trackId: string) => Promise<void>;
   deletePlaylist: (playlistId: string) => Promise<void>;
 
@@ -128,6 +130,7 @@ interface LibraryStore {
   setSort: (field: SortField) => void;
   openDialog: (dialog: DialogType) => void;
   openTagEditor: (track: Track | null) => void;
+  openPlaylistPicker: (trackIds: string[] | null) => void;
 }
 
 export const useLibraryStore = create<LibraryStore>((set, get) => ({
@@ -151,6 +154,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
 
   activeDialog: null,
   tagEditorTrack: null,
+  playlistPickerTrackIds: null,
 
   init: async () => {
     set({ loading: true });
@@ -274,6 +278,24 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     }));
   },
 
+  addTracksToPlaylist: async (playlistId, trackIds) => {
+    const target = get().playlists.find((p) => p.id === playlistId);
+    const existing = new Set(target?.trackIds ?? []);
+    let latest = target ?? null;
+    for (const id of trackIds) {
+      if (!existing.has(id)) {
+        existing.add(id);
+        latest = await api.addTrackToPlaylist(playlistId, id);
+      }
+    }
+    if (latest) {
+      const updated = latest;
+      set((s) => ({
+        playlists: s.playlists.map((p) => (p.id === playlistId ? updated : p)),
+      }));
+    }
+  },
+
   removeTrackFromPlaylist: async (playlistId, trackId) => {
     const updated = await api.removeTrackFromPlaylist(playlistId, trackId);
     set((s) => ({
@@ -370,4 +392,5 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     })),
   openDialog: (activeDialog) => set({ activeDialog }),
   openTagEditor: (tagEditorTrack) => set({ tagEditorTrack }),
+  openPlaylistPicker: (playlistPickerTrackIds) => set({ playlistPickerTrackIds }),
 }));

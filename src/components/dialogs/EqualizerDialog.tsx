@@ -1,9 +1,14 @@
 import { motion } from "../../motion/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { SPRING_PILL } from "../../motion/presets";
 import { useLibraryStore } from "../../store/useLibraryStore";
 import { useSettingsStore } from "../../store/useSettingsStore";
 import { EQ_FREQUENCIES } from "../../types/ipc";
+import {
+  ContextMenu,
+  type ContextMenuAnchor,
+  type ContextMenuEntry,
+} from "../ContextMenu";
 import { Icon } from "../Icon";
 import { DialogShell } from "./DialogShell";
 
@@ -94,7 +99,9 @@ function M3Slider({
     const raw = min + frac * (max - min);
     const snapped = Math.round(raw / step) * step;
     const rounded = Number(snapped.toFixed(4));
-    onChange(Math.min(max, Math.max(min, rounded)));
+    const next = Math.min(max, Math.max(min, rounded));
+    if (Math.abs(next - clamped) < 1e-5) return;
+    onChange(next);
   };
 
   const tickCount = steps > 0 ? steps + 2 : 0;
@@ -335,7 +342,9 @@ export function EqualizerDialog() {
   const updateCrossfade = useSettingsStore((s) => s.updateCrossfade);
   const setPlaybackRate = useSettingsStore((s) => s.setPlaybackRate);
 
-  const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+  const [presetMenuAnchor, setPresetMenuAnchor] =
+    useState<ContextMenuAnchor | null>(null);
+  const presetBtnRef = useRef<HTMLButtonElement | null>(null);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [newPresetName, setNewPresetName] = useState("");
   const [presetError, setPresetError] = useState<string | null>(null);
@@ -347,10 +356,26 @@ export function EqualizerDialog() {
 
   useEffect(() => {
     if (activeDialog !== "equalizer") {
-      setPresetMenuOpen(false);
+      setPresetMenuAnchor(null);
       setSaveDialogOpen(false);
     }
   }, [activeDialog]);
+
+  const presetMenuEntries = useMemo<ContextMenuEntry[]>(
+    () =>
+      eqPresets.map((preset) => {
+        const isCurrent = preset.name === equalizer.presetName;
+        return {
+          id: `preset:${preset.id}`,
+          label: preset.name,
+          icon: "levels",
+          selected: isCurrent,
+          trailing: preset.builtIn ? "Built-in" : "Custom",
+          onSelect: () => void applyEqPreset(preset),
+        };
+      }),
+    [eqPresets, equalizer.presetName, applyEqPreset]
+  );
 
   const handleBandChange = (idx: number, gainDb: number) => {
     const nextBands = [...equalizer.bands];
@@ -405,23 +430,27 @@ export function EqualizerDialog() {
           </label>
         }
       >
-        <div
-          className="space-y-5"
-          onClick={() => {
-            if (presetMenuOpen) setPresetMenuOpen(false);
-          }}
-        >
+        <div className="space-y-5">
           {/* Presets Bar (EqualizerDialog.kt lines 98-157) */}
           <div className="flex flex-wrap items-center gap-3">
             <span className="text-sm font-medium">Preset:</span>
 
-            <div className="relative">
+            <div>
               <button
+                ref={presetBtnRef}
                 type="button"
                 disabled={!equalizer.enabled}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setPresetMenuOpen((v) => !v);
+                  if (presetMenuAnchor) {
+                    setPresetMenuAnchor(null);
+                  } else {
+                    setPresetMenuAnchor({
+                      kind: "rect",
+                      rect: e.currentTarget.getBoundingClientRect(),
+                      align: "left",
+                    });
+                  }
                 }}
                 className="h-10 px-4 rounded-full text-sm font-medium flex items-center gap-2 cursor-pointer hover:bg-[var(--surface-variant)] disabled:opacity-45 transition-colors"
                 style={{
@@ -433,39 +462,14 @@ export function EqualizerDialog() {
                 <Icon name="down" size={16} />
               </button>
 
-              {presetMenuOpen && (
-                <div
-                  onClick={(e) => e.stopPropagation()}
-                  className="absolute left-0 top-11 z-30 w-60 py-1.5 rounded-xl shadow-2xl border max-h-64 overflow-y-auto"
-                  style={{
-                    backgroundColor: "var(--surface-3)",
-                    borderColor: "var(--outline)",
-                    boxShadow: "var(--shadow-elevated)",
-                  }}
-                >
-                  {eqPresets.map((preset) => {
-                    const isCurrent = preset.name === equalizer.presetName;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => {
-                          void applyEqPreset(preset);
-                          setPresetMenuOpen(false);
-                        }}
-                        className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                        style={{
-                          fontWeight: isCurrent ? 700 : 500,
-                          color: isCurrent ? "var(--accent)" : "var(--text-primary)",
-                        }}
-                      >
-                        {preset.name}
-                        {preset.builtIn ? " (Built-in)" : " (Custom)"}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+              <ContextMenu
+                anchor={presetMenuAnchor}
+                entries={presetMenuEntries}
+                onClose={() => setPresetMenuAnchor(null)}
+                triggerRef={presetBtnRef}
+                ariaLabel="Equalizer presets"
+                widthClass="w-60"
+              />
             </div>
 
             <button

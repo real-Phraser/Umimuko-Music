@@ -1,14 +1,18 @@
 import { motion } from "../motion/react";
-import { memo, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import { SPRING_ICON } from "../motion/presets";
 import { useLibraryStore } from "../store/useLibraryStore";
 import { usePlayerStore } from "../store/usePlayerStore";
-import type { Playlist, Track } from "../types/ipc";
+import type { Track } from "../types/ipc";
 import { formatDuration } from "../utils/format";
+import { ArtistNames } from "../utils/libraryIndex";
 import { Artwork } from "./Artwork";
+import {
+  ContextMenu,
+  type ContextMenuAnchor,
+  type ContextMenuEntry,
+} from "./ContextMenu";
 import { Icon } from "./Icon";
-
-const EMPTY_PLAYLISTS: Playlist[] = [];
 
 interface TrackRowProps {
   track: Track;
@@ -26,24 +30,20 @@ export const TrackRow = memo(function TrackRow({
   track,
   queueIds,
   showAlbum = true,
-  openUpward = false,
   onMenuOpenChange,
   onOpenAlbum,
   onOpenArtist,
   onRemoveFromPlaylist,
 }: TrackRowProps) {
-  const [menuOpen, setMenuOpenState] = useState(false);
-  const [addPlaylistOpen, setAddPlaylistOpen] = useState(false);
-  const [newPlaylistOpen, setNewPlaylistOpen] = useState(false);
-  const [newPlaylistName, setNewPlaylistName] = useState("");
+  const [menuAnchor, setMenuAnchorState] = useState<ContextMenuAnchor | null>(null);
+  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  const setMenuOpen = (next: boolean | ((prev: boolean) => boolean)) => {
-    setMenuOpenState((prev) => {
-      const resolved = typeof next === "function" ? next(prev) : next;
-      if (resolved !== prev) {
-        onMenuOpenChange?.(resolved);
+  const setMenuAnchor = (next: ContextMenuAnchor | null) => {
+    setMenuAnchorState((prev) => {
+      if (Boolean(prev) !== Boolean(next)) {
+        onMenuOpenChange?.(Boolean(next));
       }
-      return resolved;
+      return next;
     });
   };
 
@@ -56,12 +56,10 @@ export const TrackRow = memo(function TrackRow({
   const enqueueTracks = usePlayerStore((s) => s.enqueueTracks);
 
   const isPinned = useLibraryStore((s) => s.pinnedTrackIds.includes(track.id));
-  const playlists = useLibraryStore((s) => (addPlaylistOpen ? s.playlists : EMPTY_PLAYLISTS));
   const toggleLike = useLibraryStore((s) => s.toggleLike);
   const togglePin = useLibraryStore((s) => s.togglePin);
-  const createPlaylist = useLibraryStore((s) => s.createPlaylist);
-  const addTrackToPlaylist = useLibraryStore((s) => s.addTrackToPlaylist);
   const openTagEditor = useLibraryStore((s) => s.openTagEditor);
+  const openPlaylistPicker = useLibraryStore((s) => s.openPlaylistPicker);
 
   const handlePlay = () => {
     if (isActive) {
@@ -71,385 +69,235 @@ export const TrackRow = memo(function TrackRow({
     }
   };
 
-  return (
-    <>
-      <div
-        onClick={handlePlay}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          setMenuOpen(true);
-        }}
-        className="m3-track-row group relative flex items-center gap-3 p-[10px] rounded-[16px] cursor-pointer"
-        style={{
-          backgroundColor: isActive ? "var(--accent-container)" : "var(--surface-1)",
-        }}
-      >
-        {/* 44dp Artwork with 11dp radius (Artwork.kt) */}
-        <Artwork
-          artworkPath={track.artworkPath}
-          accentColor={track.accentColor}
-          alt={track.title}
-          size="sm"
-          rounded="rounded-[11px]"
-          className="!w-[44px] !h-[44px]"
-        />
+  const splitArtists = useMemo(
+    () => ArtistNames.split(track.artist),
+    [track.artist]
+  );
 
-        {/* Title, Artist · Album, Duration (LibraryPanel.kt lines 880-888) */}
-        <div className="m3-track-row-inner min-w-0 flex-1 flex flex-col gap-[2px]">
-          <div
-            className="text-[16px] leading-[24px] font-semibold truncate"
-            style={{ color: isActive ? "var(--accent)" : "var(--text-primary)" }}
-          >
-            {track.title}
-          </div>
-          <div
-            className="text-[11px] leading-[16px] font-normal truncate"
-            style={{ color: "var(--text-secondary)" }}
-          >
-            <span>{track.artist || "Local audio"}</span>
-            {showAlbum && track.album && (
-              <>
-                <span className="mx-2 opacity-62">·</span>
-                <span className="opacity-62">{track.album}</span>
-              </>
-            )}
-          </div>
-          {track.durationMs > 0 && (
-            <div
-              className="text-[11px] leading-[16px] tabular-nums opacity-80"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              {formatDuration(track.durationMs)}
-            </div>
+  const menuEntries = useMemo<ContextMenuEntry[]>(() => {
+    const list: ContextMenuEntry[] = [
+      {
+        id: "play-next",
+        label: "Play next",
+        icon: "next",
+        onSelect: () => void enqueueTracks([track.id], true),
+      },
+      {
+        id: "add-queue",
+        label: "Add to queue",
+        icon: "queue",
+        onSelect: () => void enqueueTracks([track.id], false),
+      },
+      {
+        id: "add-playlist",
+        label: "Add to playlist",
+        icon: "playlist_add",
+        onSelect: () => openPlaylistPicker([track.id]),
+      },
+      {
+        id: "pin",
+        label: isPinned ? "Unpin from Home" : "Pin to Home",
+        icon: isPinned ? "unpin" : "pin",
+        onSelect: () => void togglePin(track.id),
+      },
+      { type: "divider", id: "div-meta" },
+      {
+        id: "edit-tags",
+        label: "Edit tags",
+        icon: "info",
+        onSelect: () => openTagEditor(track),
+      },
+    ];
+
+    if (onOpenAlbum) {
+      const albumTitle = track.album || "Unknown album";
+      list.push({
+        id: "open-album",
+        label: `Go to album: ${albumTitle}`,
+        icon: "album",
+        onSelect: () => onOpenAlbum(albumTitle),
+      });
+    }
+
+    if (onOpenArtist) {
+      const artistTargets =
+        splitArtists.length > 0 ? splitArtists : ["Unknown artist"];
+      for (const artistName of artistTargets) {
+        list.push({
+          id: `open-artist:${artistName}`,
+          label: `Go to artist: ${artistName}`,
+          icon: "artist",
+          onSelect: () => onOpenArtist(artistName),
+        });
+      }
+    }
+
+    if (onRemoveFromPlaylist) {
+      list.push(
+        { type: "divider", id: "div-remove" },
+        {
+          id: "remove-playlist",
+          label: "Remove from playlist",
+          icon: "remove",
+          danger: true,
+          onSelect: onRemoveFromPlaylist,
+        }
+      );
+    }
+
+    return list;
+  }, [
+    enqueueTracks,
+    track,
+    openPlaylistPicker,
+    isPinned,
+    togglePin,
+    openTagEditor,
+    onOpenAlbum,
+    onOpenArtist,
+    splitArtists,
+    onRemoveFromPlaylist,
+  ]);
+
+  return (
+    <div
+      onClick={handlePlay}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setMenuAnchor({ kind: "point", x: e.clientX, y: e.clientY });
+      }}
+      className="m3-track-row group relative flex items-center gap-3 p-[10px] rounded-[16px] cursor-pointer"
+      style={{
+        backgroundColor: isActive ? "var(--accent-container)" : "var(--surface-1)",
+      }}
+    >
+      {/* 44dp Artwork with 11dp radius (Artwork.kt) */}
+      <Artwork
+        artworkPath={track.artworkPath}
+        accentColor={track.accentColor}
+        alt={track.title}
+        size="sm"
+        rounded="rounded-[11px]"
+        className="!w-[44px] !h-[44px]"
+      />
+
+      {/* Title, Artist · Album, Duration (LibraryPanel.kt lines 880-888) */}
+      <div className="m3-track-row-inner min-w-0 flex-1 flex flex-col gap-[2px]">
+        <div
+          className="text-[16px] leading-[24px] font-semibold truncate"
+          style={{ color: isActive ? "var(--accent)" : "var(--text-primary)" }}
+        >
+          {track.title}
+        </div>
+        <div
+          className="text-[11px] leading-[16px] font-normal truncate"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          <span>{ArtistNames.format(track.artist, "Local audio")}</span>
+          {showAlbum && track.album && (
+            <>
+              <span className="mx-2 opacity-62">·</span>
+              <span className="opacity-62">{track.album}</span>
+            </>
           )}
         </div>
-
-        {/* Active playback glyph (LibraryPanel.kt line 889) */}
-        {isActive &&
-          (isPlaying ? (
-            <div
-              className="flex items-end gap-[3px] h-4 px-1"
-              aria-label="Playing"
-              style={{ color: "var(--accent)" }}
-            >
-              <span
-                className="m3-eq-bar w-[3px] h-3.5 rounded-full"
-                style={{ backgroundColor: "currentColor", animationDelay: "0ms" }}
-              />
-              <span
-                className="m3-eq-bar w-[3px] h-4 rounded-full"
-                style={{ backgroundColor: "currentColor", animationDelay: "180ms" }}
-              />
-              <span
-                className="m3-eq-bar w-[3px] h-3 rounded-full"
-                style={{ backgroundColor: "currentColor", animationDelay: "340ms" }}
-              />
-            </div>
-          ) : (
-            <Icon
-              name="pause"
-              size={24}
-              style={{ color: "var(--accent)" }}
-            />
-          ))}
-
-        {/* Right actions: Heart + More menu (LibraryPanel.kt lines 890-912) */}
-        <div
-          className="flex items-center shrink-0"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <button
-            type="button"
-            onClick={() => void toggleLike(track.id)}
-            className="m3-icon-btn w-10 h-10 rounded-full flex items-center justify-center cursor-pointer"
-            style={{
-              color: track.liked ? "var(--accent)" : "var(--text-primary)",
-            }}
-            aria-label={track.liked ? `Unlike ${track.title}` : `Like ${track.title}`}
-            title={track.liked ? "Unlike" : "Like"}
+        {track.durationMs > 0 && (
+          <div
+            className="text-[11px] leading-[16px] tabular-nums opacity-80"
+            style={{ color: "var(--text-secondary)" }}
           >
-            <motion.span
-              key={track.liked ? "liked" : "unliked"}
-              initial={{ scale: 0.78 }}
-              animate={{ scale: 1 }}
-              transition={SPRING_ICON}
-              className="relative z-10 inline-flex"
-            >
-              <Icon name={track.liked ? "heart" : "liked"} size={24} />
-            </motion.span>
-          </button>
-
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setMenuOpen((v) => !v)}
-              className="m3-icon-btn w-10 h-10 rounded-full flex items-center justify-center cursor-pointer"
-              style={{ color: "var(--text-primary)" }}
-              aria-label="Track options"
-              title="Track options"
-            >
-              <Icon name="more" size={24} />
-            </button>
-
-            {menuOpen && (
-              <>
-                <div
-                  className="fixed inset-0 z-30"
-                  onClick={() => setMenuOpen(false)}
-                />
-                <div
-                  className={`m3-menu-pop absolute right-0 ${
-                    openUpward ? "bottom-10" : "top-10"
-                  } z-40 w-60 py-1.5 rounded-xl shadow-2xl border`}
-                  style={{
-                    backgroundColor: "var(--surface-3)",
-                    borderColor: "var(--outline)",
-                    boxShadow: "var(--shadow-elevated)",
-                  }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void enqueueTracks([track.id], true);
-                      setMenuOpen(false);
-                    }}
-                    className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium flex items-center gap-3 hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                  >
-                    <Icon name="next" size={18} />
-                    <span>Play next</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void enqueueTracks([track.id], false);
-                      setMenuOpen(false);
-                    }}
-                    className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium flex items-center gap-3 hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                  >
-                    <Icon name="queue" size={18} />
-                    <span>Add to queue</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      setAddPlaylistOpen(true);
-                    }}
-                    className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium flex items-center gap-3 hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                  >
-                    <Icon name="playlist_add" size={18} />
-                    <span>Add to playlist</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void togglePin(track.id);
-                      setMenuOpen(false);
-                    }}
-                    className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium flex items-center gap-3 hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                  >
-                    <Icon name={isPinned ? "unpin" : "pin"} size={18} />
-                    <span>{isPinned ? "Unpin from Home" : "Pin to Home"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      openTagEditor(track);
-                      setMenuOpen(false);
-                    }}
-                    className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium flex items-center gap-3 hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                  >
-                    <Icon name="info" size={18} />
-                    <span>Edit tags</span>
-                  </button>
-                  {onOpenAlbum && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onOpenAlbum(track.album || "Unknown Album");
-                        setMenuOpen(false);
-                      }}
-                      className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium flex items-center gap-3 hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                    >
-                      <Icon name="album" size={18} />
-                      <span className="truncate">
-                        Go to album: {track.album || "Unknown album"}
-                      </span>
-                    </button>
-                  )}
-                  {onOpenArtist && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onOpenArtist(track.artist || "Unknown Artist");
-                        setMenuOpen(false);
-                      }}
-                      className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium flex items-center gap-3 hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                    >
-                      <Icon name="artist" size={18} />
-                      <span className="truncate">
-                        Go to artist: {track.artist || "Unknown artist"}
-                      </span>
-                    </button>
-                  )}
-                  {onRemoveFromPlaylist && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onRemoveFromPlaylist();
-                        setMenuOpen(false);
-                      }}
-                      className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium flex items-center gap-3 hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                      style={{ color: "var(--danger)" }}
-                    >
-                      <Icon name="remove" size={18} />
-                      <span>Remove from playlist</span>
-                    </button>
-                  )}
-                </div>
-              </>
-            )}
+            {formatDuration(track.durationMs)}
           </div>
-        </div>
+        )}
       </div>
 
-      {/* Add to playlist modal (LibraryPanel.kt lines 708-721) */}
-      {addPlaylistOpen && !newPlaylistOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/55 backdrop-blur-[2px]"
-          onClick={(e) => e.stopPropagation()}
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setAddPlaylistOpen(false);
-          }}
-        >
+      {/* Active playback glyph (LibraryPanel.kt line 889) */}
+      {isActive &&
+        (isPlaying ? (
           <div
-            className="w-full max-w-[400px] p-6 rounded-[28px] flex flex-col gap-[18px] shadow-2xl"
-            style={{
-              backgroundColor: "var(--surface-2)",
-              border: "1px solid var(--outline)",
-            }}
+            className="flex items-end gap-[3px] h-4 px-1"
+            aria-label="Playing"
+            style={{ color: "var(--accent)" }}
           >
-            <h2 className="text-[22px] leading-[28px] font-normal">
-              Add to playlist
-            </h2>
-
-            <div className="max-h-[280px] overflow-y-auto flex flex-col gap-1">
-              {playlists.length === 0 ? (
-                <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
-                  Create a playlist first.
-                </p>
-              ) : (
-                playlists.map((pl) => {
-                  const alreadyIn = pl.trackIds.includes(track.id);
-                  return (
-                    <button
-                      key={pl.id}
-                      type="button"
-                      disabled={alreadyIn}
-                      onClick={async () => {
-                        await addTrackToPlaylist(pl.id, track.id);
-                        setAddPlaylistOpen(false);
-                      }}
-                      className="w-full h-10 px-3.5 rounded-full text-left text-sm font-medium hover:bg-[var(--surface-variant)] disabled:opacity-45 cursor-pointer transition-colors truncate"
-                      style={{ color: "var(--accent)" }}
-                    >
-                      {pl.name}
-                      {alreadyIn ? " · Added" : ""}
-                    </button>
-                  );
-                })
-              )}
-            </div>
-
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setAddPlaylistOpen(false)}
-                className="h-10 px-4 rounded-full text-sm font-medium hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                style={{ color: "var(--accent)" }}
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setNewPlaylistName("");
-                  setNewPlaylistOpen(true);
-                }}
-                className="h-10 px-4 rounded-full text-sm font-medium hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                style={{ color: "var(--accent)" }}
-              >
-                New playlist
-              </button>
-            </div>
+            <span
+              className="m3-eq-bar w-[3px] h-3.5 rounded-full"
+              style={{ backgroundColor: "currentColor", animationDelay: "0ms" }}
+            />
+            <span
+              className="m3-eq-bar w-[3px] h-4 rounded-full"
+              style={{ backgroundColor: "currentColor", animationDelay: "180ms" }}
+            />
+            <span
+              className="m3-eq-bar w-[3px] h-3 rounded-full"
+              style={{ backgroundColor: "currentColor", animationDelay: "340ms" }}
+            />
           </div>
-        </div>
-      )}
+        ) : (
+          <Icon
+            name="pause"
+            size={24}
+            style={{ color: "var(--accent)" }}
+          />
+        ))}
 
-      {/* Inline New Playlist modal from Add to playlist */}
-      {newPlaylistOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/55 backdrop-blur-[2px]"
-          onClick={(e) => e.stopPropagation()}
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setNewPlaylistOpen(false);
+      {/* Right actions: Heart + More menu (LibraryPanel.kt lines 890-912) */}
+      <div
+        className="flex items-center shrink-0"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          onClick={() => void toggleLike(track.id)}
+          className="m3-icon-btn w-10 h-10 rounded-full flex items-center justify-center cursor-pointer"
+          style={{
+            color: track.liked ? "var(--accent)" : "var(--text-primary)",
           }}
+          aria-label={track.liked ? `Unlike ${track.title}` : `Like ${track.title}`}
+          title={track.liked ? "Unlike" : "Like"}
         >
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const trimmed = newPlaylistName.trim();
-              if (!trimmed) return;
-              await createPlaylist(trimmed, [track.id]);
-              setNewPlaylistOpen(false);
-              setAddPlaylistOpen(false);
-            }}
-            className="w-full max-w-[400px] p-6 rounded-[28px] flex flex-col gap-[18px] shadow-2xl"
-            style={{
-              backgroundColor: "var(--surface-2)",
-              border: "1px solid var(--outline)",
-            }}
+          <motion.span
+            key={track.liked ? "liked" : "unliked"}
+            initial={{ scale: 0.78 }}
+            animate={{ scale: 1 }}
+            transition={SPRING_ICON}
+            className="relative z-10 inline-flex"
           >
-            <h2 className="text-[22px] leading-[28px] font-normal">
-              New playlist
-            </h2>
-            <label className="block space-y-1">
-              <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
-                Playlist name
-              </span>
-              <input
-                type="text"
-                autoFocus
-                value={newPlaylistName}
-                onChange={(e) => setNewPlaylistName(e.target.value)}
-                placeholder="Playlist name"
-                className="w-full px-3.5 py-2.5 rounded-xl text-sm outline-none border border-[var(--outline-strong)] focus:border-[var(--accent)] transition-colors"
-                style={{
-                  backgroundColor: "var(--surface-1)",
-                }}
-              />
-            </label>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setNewPlaylistOpen(false)}
-                className="h-10 px-4 rounded-full text-sm font-medium hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                style={{ color: "var(--accent)" }}
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={!newPlaylistName.trim()}
-                className="h-10 px-4 rounded-full text-sm font-medium hover:bg-[var(--surface-variant)] disabled:opacity-40 cursor-pointer transition-colors"
-                style={{ color: "var(--accent)" }}
-              >
-                Save
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-    </>
+            <Icon name={track.liked ? "heart" : "liked"} size={24} />
+          </motion.span>
+        </button>
+
+        <button
+          ref={moreBtnRef}
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (menuAnchor) {
+              setMenuAnchor(null);
+            } else {
+              setMenuAnchor({
+                kind: "rect",
+                rect: e.currentTarget.getBoundingClientRect(),
+                align: "right",
+              });
+            }
+          }}
+          className="m3-icon-btn w-10 h-10 rounded-full flex items-center justify-center cursor-pointer"
+          style={{ color: "var(--text-primary)" }}
+          aria-label="Track options"
+          title="Track options"
+        >
+          <Icon name="more" size={24} className="relative z-10" />
+        </button>
+
+        <ContextMenu
+          anchor={menuAnchor}
+          entries={menuEntries}
+          onClose={() => setMenuAnchor(null)}
+          triggerRef={moreBtnRef}
+          ariaLabel={`Options for ${track.title}`}
+        />
+      </div>
+    </div>
   );
 });

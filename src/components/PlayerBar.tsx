@@ -47,11 +47,11 @@ function CompactProgress({
   const active = dragging;
   const fraction = Math.max(0, Math.min(1, active ? localFraction : value));
   const pct = fraction * 100;
-  const trackHeight = active ? 8 : hovered && enabled ? 5 : 3;
-  const showThumb = enabled && (active || hovered);
+  const expanded = enabled && (active || hovered);
+  const trackHeight = expanded ? 8 : 3;
   const tooltipFraction = active ? fraction : hoverFraction;
   const tooltipText =
-    formatTooltip && enabled && (active || hovered) && tooltipFraction !== null
+    formatTooltip && expanded && tooltipFraction !== null
       ? formatTooltip(tooltipFraction)
       : null;
 
@@ -139,10 +139,11 @@ function CompactProgress({
       } ${className}`}
     >
       <div
-        className="relative w-full rounded-full transition-[height] duration-150"
+        className="relative w-full rounded-full"
         style={{
           height: trackHeight,
           backgroundColor: "color-mix(in srgb, var(--bar-secondary) 22%, transparent)",
+          transition: "height 160ms cubic-bezier(0.22, 1, 0.36, 1)",
         }}
       >
         <div
@@ -152,20 +153,20 @@ function CompactProgress({
             backgroundColor: "var(--accent)",
           }}
         />
-        {showThumb && (
-          <div
-            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full shadow-sm transition-transform pointer-events-none"
-            style={{
-              left: `${pct}%`,
-              width: active ? 14 : 11,
-              height: active ? 14 : 11,
-              backgroundColor: "var(--accent)",
-            }}
-          />
-        )}
+        <div
+          className="absolute top-1/2 rounded-full shadow-sm pointer-events-none"
+          style={{
+            left: `${pct}%`,
+            width: 14,
+            height: 14,
+            backgroundColor: "var(--accent)",
+            transform: `translate(-50%, -50%) scale(${expanded ? 1 : 0})`,
+            transition: "transform 160ms cubic-bezier(0.22, 1, 0.36, 1)",
+          }}
+        />
         {tooltipText && tooltipFraction !== null && (
           <div
-            className="absolute bottom-full mb-2 px-2 py-0.5 rounded-md text-[11px] font-semibold tabular-nums whitespace-nowrap pointer-events-none shadow-lg z-30"
+            className="absolute bottom-full mb-2.5 px-2 py-0.5 rounded-md text-[11px] font-semibold tabular-nums whitespace-nowrap pointer-events-none shadow-lg z-40"
             style={{
               left: `${(Math.min(0.96, Math.max(0.04, tooltipFraction)) * 100).toFixed(2)}%`,
               transform: "translateX(-50%)",
@@ -254,17 +255,12 @@ export function PlayerBar() {
   const setFullPlayerOpen = usePlayerStore((s) => s.setFullPlayerOpen);
   const setFullPlayerTab = usePlayerStore((s) => s.setFullPlayerTab);
 
-  const playlists = useLibraryStore((s) => s.playlists);
-  const createPlaylist = useLibraryStore((s) => s.createPlaylist);
-  const addTrackToPlaylist = useLibraryStore((s) => s.addTrackToPlaylist);
   const toggleLike = useLibraryStore((s) => s.toggleLike);
   const openDialog = useLibraryStore((s) => s.openDialog);
+  const openPlaylistPicker = useLibraryStore((s) => s.openPlaylistPicker);
   const drillInto = useLibraryStore((s) => s.drillInto);
   const setSearchQuery = useLibraryStore((s) => s.setSearchQuery);
 
-  const [playlistMenuOpen, setPlaylistMenuOpen] = useState(false);
-  const [newPlaylistName, setNewPlaylistName] = useState("");
-  const [creatingPlaylist, setCreatingPlaylist] = useState(false);
   const [volumePreview, setVolumePreview] = useState<number | null>(null);
 
   const isPlaying = status === "playing";
@@ -370,7 +366,10 @@ export function PlayerBar() {
                         drillInto({
                           activeNav: "library",
                           libraryTab: "artists",
-                          selectedFilter: { kind: "artist", value: firstArtist },
+                          selectedFilter: {
+                            kind: "artist",
+                            value: ArtistNames.key(firstArtist || "Unknown artist"),
+                          },
                         });
                       }}
                       className="min-w-0"
@@ -539,131 +538,17 @@ export function PlayerBar() {
             </motion.span>
           </button>
 
-          <div className="relative">
-            <button
-              type="button"
-              disabled={!track}
-              onClick={() => setPlaylistMenuOpen((v) => !v)}
-              className="m3-icon-btn w-9 h-9 rounded-full flex items-center justify-center cursor-pointer disabled:opacity-40"
-              style={{ color: "var(--bar-content)" }}
-              aria-label="Add current track to playlist"
-              title="Add current track to playlist"
-            >
-              <Icon name="playlist_add" size={24} className="relative z-10" />
-            </button>
-
-            {playlistMenuOpen && track && (
-              <div
-                className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/55 backdrop-blur-[2px]"
-                onMouseDown={(e) => {
-                  if (e.target === e.currentTarget) setPlaylistMenuOpen(false);
-                }}
-              >
-                <div
-                  className="w-full max-w-[380px] p-6 rounded-[28px] flex flex-col gap-4 shadow-2xl dialog-motion-enter"
-                  style={{
-                    backgroundColor: "var(--surface-2)",
-                    border: "1px solid var(--outline)",
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <h2 className="text-[20px] leading-[26px] font-normal">
-                      Add to playlist
-                    </h2>
-                    <button
-                      type="button"
-                      onClick={() => setPlaylistMenuOpen(false)}
-                      className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer"
-                      aria-label="Close"
-                    >
-                      <Icon name="close" size={20} />
-                    </button>
-                  </div>
-
-                  <div className="max-h-56 overflow-y-auto flex flex-col gap-1">
-                    {playlists.length === 0 ? (
-                      <div
-                        className="py-4 text-center text-sm"
-                        style={{ color: "var(--text-secondary)" }}
-                      >
-                        No playlists yet. Create one below.
-                      </div>
-                    ) : (
-                      playlists.map((pl) => {
-                        const alreadyIn = pl.trackIds.includes(track.id);
-                        return (
-                          <button
-                            key={pl.id}
-                            type="button"
-                            onClick={() => {
-                              if (!alreadyIn) {
-                                void addTrackToPlaylist(pl.id, track.id);
-                              }
-                              setPlaylistMenuOpen(false);
-                            }}
-                            className="w-full px-3.5 py-2.5 rounded-xl text-left text-sm flex items-center justify-between hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                          >
-                            <span className="truncate font-medium">{pl.name}</span>
-                            <span
-                              className="text-xs shrink-0 ml-2"
-                              style={{
-                                color: alreadyIn
-                                  ? "var(--accent)"
-                                  : "var(--text-secondary)",
-                              }}
-                            >
-                              {alreadyIn
-                                ? "Added"
-                                : `${pl.trackIds.length} ${pl.trackIds.length === 1 ? "track" : "tracks"}`}
-                            </span>
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-
-                  <form
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      const trimmed = newPlaylistName.trim();
-                      if (!trimmed || creatingPlaylist) return;
-                      setCreatingPlaylist(true);
-                      try {
-                        await createPlaylist(trimmed, [track.id]);
-                        setNewPlaylistName("");
-                        setPlaylistMenuOpen(false);
-                      } finally {
-                        setCreatingPlaylist(false);
-                      }
-                    }}
-                    className="flex items-center gap-2 pt-2 border-t"
-                    style={{ borderColor: "var(--outline)" }}
-                  >
-                    <input
-                      type="text"
-                      value={newPlaylistName}
-                      onChange={(e) => setNewPlaylistName(e.target.value)}
-                      placeholder="New playlist name..."
-                      className="flex-1 min-w-0 px-3 py-2 rounded-xl text-sm outline-none border border-[var(--outline-strong)] focus:border-[var(--accent)]"
-                      style={{ backgroundColor: "var(--surface-1)" }}
-                    />
-                    <button
-                      type="submit"
-                      disabled={!newPlaylistName.trim() || creatingPlaylist}
-                      className="h-9 px-4 rounded-full text-sm font-medium disabled:opacity-40 cursor-pointer"
-                      style={{
-                        backgroundColor: "var(--accent)",
-                        color: "var(--on-accent)",
-                      }}
-                    >
-                      Create
-                    </button>
-                  </form>
-                </div>
-              </div>
-            )}
-          </div>
+          <button
+            type="button"
+            disabled={!track}
+            onClick={() => track && openPlaylistPicker([track.id])}
+            className="m3-icon-btn w-9 h-9 rounded-full flex items-center justify-center cursor-pointer disabled:opacity-40"
+            style={{ color: "var(--bar-content)" }}
+            aria-label="Add current track to playlist"
+            title="Add current track to playlist"
+          >
+            <Icon name="playlist_add" size={24} className="relative z-10" />
+          </button>
 
           <button
             type="button"

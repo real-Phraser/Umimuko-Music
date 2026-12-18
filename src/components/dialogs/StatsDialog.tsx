@@ -3,6 +3,7 @@ import { api } from "../../api/tauri";
 import { useLibraryStore } from "../../store/useLibraryStore";
 import type { ListeningStats } from "../../types/ipc";
 import { formatPlayTimeLong } from "../../utils/format";
+import { ArtistNames } from "../../utils/libraryIndex";
 import { Artwork } from "../Artwork";
 import { DialogShell } from "./DialogShell";
 
@@ -103,7 +104,7 @@ export function StatsDialog() {
                           className="text-xs truncate"
                           style={{ color: "var(--text-secondary)" }}
                         >
-                          {item.track.artist}
+                          {ArtistNames.format(item.track.artist, "Unknown artist")}
                         </div>
                       </div>
                       <span
@@ -134,7 +135,9 @@ export function StatsDialog() {
                       >
                         #{idx + 1}
                       </span>
-                      <span className="text-sm font-semibold truncate">{item.artist}</span>
+                      <span className="text-sm font-semibold truncate">
+                        {ArtistNames.format(item.artist, item.artist)}
+                      </span>
                     </div>
                     <span
                       className="text-xs font-medium tabular-nums shrink-0"

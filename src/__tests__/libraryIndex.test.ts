@@ -61,6 +61,7 @@ describe("ArtistNames", () => {
       "Susanne Sundfør",
     ]);
     expect(ArtistNames.format("A & B")).toBe("A · B");
+    expect(ArtistNames.format("KA / Roc Marciano")).toBe("KA · Roc Marciano");
     expect(ArtistNames.format("", "Unknown artist")).toBe("Unknown artist");
   });
 });
@@ -160,6 +161,16 @@ describe("LibraryIndex", () => {
     });
     const [alb] = LibraryIndex.albums([a, b]);
     expect(alb.subtitle).toBe("Various artists");
+
+    const collab = makeTrack({
+      id: "3",
+      path: "/collab/01.flac",
+      album: "Descendants of Cain",
+      albumArtist: "KA / Roc Marciano",
+      artist: "KA / Roc Marciano",
+    });
+    const [collabAlb] = LibraryIndex.albums([collab]);
+    expect(collabAlb.subtitle).toBe("KA · Roc Marciano");
   });
 });
 
@@ -235,6 +246,12 @@ describe("sortTracks", () => {
     const t2 = makeTrack({ id: "t2", title: "Alpha", artist: "Same", album: "A", trackNum: 1 });
     expect(sortTracks([t1, t2], "artist", "asc").map((t) => t.id)).toEqual(["t2", "t1"]);
     expect(sortTracks([t1, t2], "album", "asc").map((t) => t.id)).toEqual(["t2", "t1"]);
+
+    const missingNum = makeTrack({ id: "missing", title: "Bonus", trackNum: null, discNum: 1 });
+    const zeroNum = makeTrack({ id: "zero", title: "Intro?", trackNum: 0, discNum: 1 });
+    expect(
+      sortTracks([missingNum, t1, zeroNum, t2], "trackNum", "asc").map((t) => t.id)
+    ).toEqual(["t2", "t1", "missing", "zero"]);
   });
 
   it("handles empty inputs for ArtistNames and LibraryIndex", () => {

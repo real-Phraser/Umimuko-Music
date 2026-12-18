@@ -13,7 +13,12 @@ export function installGlobalRipple(): () => void {
     ) as HTMLElement | null;
 
     if (!target) return;
-    if (target.hasAttribute("data-no-ripple") || target.closest("[data-no-ripple]")) {
+    if (
+      target.hasAttribute("data-no-ripple") ||
+      target.closest(
+        "[data-no-ripple], [data-agentation-root], [data-agentation-portal], [data-feedback-toolbar], [data-annotation-popup]"
+      )
+    ) {
       return;
     }
 

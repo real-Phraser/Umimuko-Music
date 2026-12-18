@@ -19,6 +19,9 @@ pub const MIN_PLAYBACK_RATE: f32 = 0.5;
 pub const MAX_PLAYBACK_RATE: f32 = 2.0;
 pub const DEFAULT_VOLUME: u8 = 80;
 const RESAMPLER_CHUNK_FRAMES: usize = 1024;
+/// Target post-DSP (WSOLA + EQ) ring buffer lookahead in milliseconds so speed & EQ changes
+/// reach output almost immediately (~75ms) without risking callback underruns.
+const TARGET_BUFFER_MS: usize = 75;
 
 #[derive(Debug, Error)]
 pub enum EngineError {
@@ -581,7 +584,7 @@ fn run_cpal_host(shared: Arc<SharedAudioState>, fmt_tx: mpsc::Sender<HostInitRes
 
     let sample_rate = supported_config.sample_rate().0.max(1);
     let channels = (supported_config.channels() as usize).max(1);
-    let rb_capacity = (sample_rate as usize) * channels * 4; // Exact multiple of channels, ~4s
+    let rb_capacity = (sample_rate as usize) * channels; // Exact multiple of channels, ~1s max capacity
     let rb0 = HeapRb::<f32>::new(rb_capacity);
     let rb1 = HeapRb::<f32>::new(rb_capacity);
     let (prod0, cons0) = rb0.split();
@@ -626,6 +629,7 @@ fn request_flush(shared: &SharedAudioState, slot: usize) {
 struct ActiveStream {
     decoder: AudioDecoder,
     track_id: String,
+    device_sr: u32,
     duration_ms: u64,
     media_pos_ms: f64,
     slot_frame_offset: u64,
@@ -689,6 +693,7 @@ impl ActiveStream {
         Ok(Self {
             decoder,
             track_id: track.id.clone(),
+            device_sr: device_sr.max(1),
             duration_ms,
             media_pos_ms: 0.0,
             slot_frame_offset: 0,
@@ -722,12 +727,22 @@ impl ActiveStream {
         self.eof_reached = false;
     }
 
+    fn target_buffered_samples(&self, device_ch: usize) -> usize {
+        let target_frames = ((self.device_sr as usize * TARGET_BUFFER_MS) / 1000).max(512);
+        target_frames * device_ch.max(1)
+    }
+
     fn push_pending_to_prod(&mut self, prod: &mut HeapProd<f32>, device_ch: usize) -> usize {
         if self.pending_out.is_empty() {
             return 0;
         }
-        let free = prod.vacant_len();
-        let max_writable = free - (free % device_ch);
+        let target = self.target_buffered_samples(device_ch);
+        let occupied = prod.occupied_len();
+        if occupied >= target {
+            return 0;
+        }
+        let budget = (target - occupied).min(prod.vacant_len());
+        let max_writable = budget - (budget % device_ch);
         let usable = self.pending_out.len() - (self.pending_out.len() % device_ch);
         let to_push = usable.min(max_writable);
         if to_push == 0 {
@@ -742,7 +757,7 @@ impl ActiveStream {
     }
 
     /// Decode, map channels, resample (`rubato`), time-stretch (WSOLA), EQ, and push whole frames into `prod`.
-    /// Never discards unpushed tail samples when `prod` fills up.
+    /// Never discards unpushed tail samples when `prod` reaches its target lookahead or capacity.
     /// Returns the number of frames pushed to `prod`.
     fn fill_producer(
         &mut self,
@@ -756,8 +771,13 @@ impl ActiveStream {
             return total_pushed_frames;
         }
 
-        let free = prod.vacant_len();
-        if free < device_ch * 256 && !(self.eof_reached && !self.raw_in_buf.is_empty()) {
+        let target = self.target_buffered_samples(device_ch);
+        let occupied = prod.occupied_len();
+        if occupied >= target {
+            return total_pushed_frames;
+        }
+        let budget = (target - occupied).min(prod.vacant_len());
+        if budget < device_ch * 256 && !(self.eof_reached && !self.raw_in_buf.is_empty()) {
             return total_pushed_frames;
         }
 
@@ -789,7 +809,7 @@ impl ActiveStream {
         if let Some(resampler) = self.resampler.as_mut() {
             let mut processed_interleaved = Vec::new();
             while (self.raw_in_buf.len() / device_ch) >= RESAMPLER_CHUNK_FRAMES
-                && (processed_interleaved.is_empty() || processed_interleaved.len() < free)
+                && (processed_interleaved.is_empty() || processed_interleaved.len() < budget)
             {
                 for f in 0..RESAMPLER_CHUNK_FRAMES {
                     for c in 0..device_ch {
@@ -848,7 +868,7 @@ impl ActiveStream {
                 self.time_stretcher.flush(&mut newly_produced);
             }
         } else {
-            let max_frames = (free / device_ch).clamp(256, 4096);
+            let max_frames = (budget / device_ch).clamp(256, 2048);
             let avail_frames = self.raw_in_buf.len() / device_ch;
             let take_frames = avail_frames.min(max_frames);
             if take_frames > 0 {
@@ -1011,15 +1031,16 @@ fn run_decoder_worker(
     };
 
     loop {
-        // When idle (Stopped or Paused), block on cmd_rx instead of busy-sleeping at 10ms.
-        let first_cmd = if status != PlaybackStatus::Playing {
-            match cmd_rx.recv_timeout(Duration::from_millis(250)) {
-                Ok(c) => Some(c),
-                Err(mpsc::RecvTimeoutError::Timeout) => None,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            }
+        // Wake immediately on incoming commands (4ms refill tick when Playing, 250ms idle wait when Paused/Stopped).
+        let wait_timeout = if status == PlaybackStatus::Playing {
+            Duration::from_millis(4)
         } else {
-            cmd_rx.try_recv().ok()
+            Duration::from_millis(250)
+        };
+        let first_cmd = match cmd_rx.recv_timeout(wait_timeout) {
+            Ok(c) => Some(c),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
         };
 
         let mut pending_cmds = Vec::new();
@@ -1894,8 +1915,6 @@ fn run_decoder_worker(
                     duration_ms: dur,
                 });
             }
-
-            thread::sleep(Duration::from_millis(10));
         }
     }
 }
@@ -2148,6 +2167,44 @@ mod tests {
             (22_800..=25_200).contains(&popped_frames),
             "expected ~24000 frames (500ms @ 48kHz), got {popped_frames}"
         );
+
+        let _ = std::fs::remove_file(&wav_path);
+    }
+
+    #[test]
+    fn test_fill_producer_caps_lookahead_for_low_latency_speed_changes() {
+        let wav_path = std::env::temp_dir().join(format!(
+            "umimuko_low_latency_lookahead_{}.wav",
+            std::process::id()
+        ));
+        write_test_wav(&wav_path, 48000, 2, 1500);
+
+        let track = TrackRef {
+            id: "test-lookahead-1".to_string(),
+            path: wav_path.to_string_lossy().to_string(),
+            title: "Lookahead Test".to_string(),
+            artist: "Umimuko".to_string(),
+            album: "Tests".to_string(),
+            duration_ms: 1500,
+            artwork_path: None,
+        };
+
+        let mut stream = ActiveStream::open(&track, 48000, 2, &EqConfig::default(), 1.0)
+            .expect("open 48k wav");
+        // Large 1-second ring buffer (96,000 samples)
+        let rb = HeapRb::<f32>::new(48000 * 2);
+        let (mut prod, _cons) = rb.split();
+
+        for _ in 0..10 {
+            stream.fill_producer(&mut prod, 2, 1.0);
+        }
+        // Occupied frames must remain capped at ~75ms (3,600 frames = 7,200 samples), not 48,000 frames!
+        let occupied_frames = prod.occupied_len() / 2;
+        assert!(
+            occupied_frames <= 4800,
+            "expected low-latency lookahead <= 100ms (4800 frames), got {occupied_frames}"
+        );
+        assert!(occupied_frames >= 2000);
 
         let _ = std::fs::remove_file(&wav_path);
     }

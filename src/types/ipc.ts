@@ -198,6 +198,7 @@ export interface AppSettings {
   playbackRate?: number;
   reduceAnimations?: boolean;
   fullPlayerOsFullscreen?: boolean;
+  rememberMiniPlayerPosition?: boolean;
   lyricsSource?: LyricsSourceMode;
   shortcutBindings?: ShortcutBindings;
 }

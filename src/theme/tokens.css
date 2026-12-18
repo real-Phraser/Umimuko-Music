@@ -231,7 +231,8 @@ input[type="range"].umimuko-slider:hover::-webkit-slider-thumb {
   animation: dialog-backdrop-enter 160ms cubic-bezier(0.2, 0, 0, 1) both;
 }
 
-/* LibraryPanel.kt pageMotion: 200ms slide 28px + 0.60 -> 1.0 fade */
+/* LibraryPanel.kt pageMotion: 200ms slide 28px + 0.60 -> 1.0 fade.
+   Uses `backwards` fill + `transform: none` at 100% so no residual transform traps fixed overlays. */
 @keyframes page-motion-enter {
   0% {
     opacity: 0.6;
@@ -239,12 +240,12 @@ input[type="range"].umimuko-slider:hover::-webkit-slider-thumb {
   }
   100% {
     opacity: 1;
-    transform: translateX(0);
+    transform: none;
   }
 }
 
 .page-motion-enter {
-  animation: page-motion-enter 200ms cubic-bezier(0.2, 0, 0, 1) both;
+  animation: page-motion-enter 200ms cubic-bezier(0.2, 0, 0, 1) backwards;
 }
 
 @keyframes page-motion-back {
@@ -254,12 +255,12 @@ input[type="range"].umimuko-slider:hover::-webkit-slider-thumb {
   }
   100% {
     opacity: 1;
-    transform: translateX(0);
+    transform: none;
   }
 }
 
 .page-motion-back {
-  animation: page-motion-back 200ms cubic-bezier(0.2, 0, 0, 1) both;
+  animation: page-motion-back 200ms cubic-bezier(0.2, 0, 0, 1) backwards;
 }
 
 /* LibraryPanel.kt searchOpen expandVertically(150ms) + fadeIn */

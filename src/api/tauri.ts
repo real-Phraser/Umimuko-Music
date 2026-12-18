@@ -119,6 +119,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   playbackRate: 1.0,
   reduceAnimations: false,
   fullPlayerOsFullscreen: false,
+  rememberMiniPlayerPosition: false,
   lyricsSource: "spicy",
 };
 

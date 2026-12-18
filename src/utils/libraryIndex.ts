@@ -133,9 +133,11 @@ export const LibraryIndex = {
           }
         }
         const artistValues = [...uniqueArtists.values()];
-        const subtitle =
-          first.albumArtist.trim() ||
-          (artistValues.length === 1 ? artistValues[0] : "Various artists");
+        const subtitle = first.albumArtist.trim()
+          ? ArtistNames.format(first.albumArtist, first.albumArtist.trim())
+          : artistValues.length === 1
+            ? artistValues[0]
+            : "Various artists";
 
         return {
           id,
@@ -245,12 +247,13 @@ export function sortTracks(
         );
 
       case "trackNum": {
-        const da = a.discNum ?? 0;
-        const db = b.discNum ?? 0;
-        const ta = a.trackNum ?? 0;
-        const tb = b.trackNum ?? 0;
+        const da = a.discNum && a.discNum > 0 ? a.discNum : null;
+        const db = b.discNum && b.discNum > 0 ? b.discNum : null;
+        const ta = a.trackNum && a.trackNum > 0 ? a.trackNum : null;
+        const tb = b.trackNum && b.trackNum > 0 ? b.trackNum : null;
         return (
-          (desc ? db - da || tb - ta : da - db || ta - tb) ||
+          compareNullableNumber(da, db, desc) ||
+          compareNullableNumber(ta, tb, desc) ||
           compareCaseInsensitive(a.title, b.title)
         );
       }

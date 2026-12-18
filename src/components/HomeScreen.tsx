@@ -7,7 +7,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { createPortal } from "react-dom";
 import { useLibraryStore } from "../store/useLibraryStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useSettingsStore } from "../store/useSettingsStore";
@@ -16,6 +15,11 @@ import { introState } from "../utils/introState";
 import { ArtistNames, LibraryIndex } from "../utils/libraryIndex";
 import { Artwork } from "./Artwork";
 import { AutoHideListScrollbar } from "./AutoHideListScrollbar";
+import {
+  ContextMenu,
+  type ContextMenuAnchor,
+  type ContextMenuEntry,
+} from "./ContextMenu";
 import { Icon } from "./Icon";
 
 /** Cubic-bezier solver for exact Compose easing curves in rAF animations. */
@@ -229,48 +233,113 @@ function ShelfCard({
   entranceDelayMs: number;
   animateEntrance: boolean;
 }) {
-  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const [menuAnchor, setMenuAnchor] = useState<ContextMenuAnchor | null>(null);
   const moreBtnRef = useRef<HTMLButtonElement | null>(null);
   const playTrack = usePlayerStore((s) => s.playTrack);
   const enqueueTracks = usePlayerStore((s) => s.enqueueTracks);
   const toggleHomePin = useLibraryStore((s) => s.toggleHomePin);
   const moveHomePin = useLibraryStore((s) => s.moveHomePin);
+  const openPlaylistPicker = useLibraryStore((s) => s.openPlaylistPicker);
   const entrance = useEntranceProps(entranceKey, entranceDelayMs, animateEntrance);
   const isPinned = item.pinIndex >= 0;
+  const hasTracks = item.trackIds.length > 0;
 
-  const openMenuAt = useCallback((anchorX: number, anchorY: number) => {
-    const menuWidth = 192;
-    const menuHeight = isPinned ? 260 : 185;
-    const left = Math.max(8, Math.min(anchorX - menuWidth, window.innerWidth - menuWidth - 8));
-    const top =
-      anchorY + menuHeight > window.innerHeight - 12
-        ? Math.max(8, anchorY - menuHeight)
-        : Math.max(8, anchorY);
-    setMenuPos({ left, top });
-  }, [isPinned]);
+  const menuEntries = useMemo<ContextMenuEntry[]>(() => {
+    const list: ContextMenuEntry[] = [
+      {
+        id: "open",
+        label: `Open ${item.type}`,
+        icon: item.type === "playlist" ? "playlist" : "album",
+        onSelect: onOpen,
+      },
+      {
+        id: "play",
+        label: "Play all",
+        icon: "play",
+        disabled: !hasTracks,
+        onSelect: () => {
+          if (hasTracks) void playTrack(item.trackIds[0], item.trackIds);
+        },
+      },
+      {
+        id: "play-next",
+        label: "Play next",
+        icon: "next",
+        disabled: !hasTracks,
+        onSelect: () => void enqueueTracks(item.trackIds, true),
+      },
+      {
+        id: "add-queue",
+        label: "Add to queue",
+        icon: "queue",
+        disabled: !hasTracks,
+        onSelect: () => void enqueueTracks(item.trackIds, false),
+      },
+    ];
 
-  useEffect(() => {
-    if (!menuPos) return;
-    const close = () => setMenuPos(null);
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("scroll", close, true);
-    window.addEventListener("resize", close);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("scroll", close, true);
-      window.removeEventListener("resize", close);
-    };
-  }, [menuPos]);
+    if (item.type === "album") {
+      list.push({
+        id: "add-playlist",
+        label: "Add to playlist",
+        icon: "playlist_add",
+        disabled: !hasTracks,
+        onSelect: () => openPlaylistPicker(item.trackIds),
+      });
+    }
+
+    list.push(
+      { type: "divider", id: "div-pin" },
+      {
+        id: "pin",
+        label: isPinned ? "Unpin from Home" : "Pin to Home",
+        icon: isPinned ? "unpin" : "pin",
+        onSelect: () => void toggleHomePin(item.type, item.rawId),
+      }
+    );
+
+    if (isPinned) {
+      list.push(
+        {
+          id: "move-left",
+          label: "Move pin left",
+          icon: "back",
+          disabled: item.pinIndex <= 0,
+          onSelect: () => void moveHomePin(item.type, item.rawId, -1),
+        },
+        {
+          id: "move-right",
+          label: "Move pin right",
+          icon: "next",
+          disabled: item.pinIndex >= item.pinCount - 1,
+          onSelect: () => void moveHomePin(item.type, item.rawId, 1),
+        }
+      );
+    }
+
+    return list;
+  }, [
+    item.type,
+    item.trackIds,
+    item.rawId,
+    item.pinIndex,
+    item.pinCount,
+    onOpen,
+    hasTracks,
+    playTrack,
+    enqueueTracks,
+    openPlaylistPicker,
+    isPinned,
+    toggleHomePin,
+    moveHomePin,
+  ]);
 
   return (
     <div
       onClick={onOpen}
       onContextMenu={(e) => {
         e.preventDefault();
-        openMenuAt(e.clientX + 192, e.clientY);
+        e.stopPropagation();
+        setMenuAnchor({ kind: "point", x: e.clientX, y: e.clientY });
       }}
       onAnimationEnd={entrance.onAnimationEnd}
       className={`m3-card group relative w-[176px] shrink-0 rounded-[20px] p-3 flex flex-col items-center gap-[7px] cursor-pointer ${entrance.className}`}
@@ -294,11 +363,14 @@ function ShelfCard({
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            if (menuPos) {
-              setMenuPos(null);
+            if (menuAnchor) {
+              setMenuAnchor(null);
             } else {
-              const rect = e.currentTarget.getBoundingClientRect();
-              openMenuAt(rect.right, rect.bottom + 4);
+              setMenuAnchor({
+                kind: "rect",
+                rect: e.currentTarget.getBoundingClientRect(),
+                align: "right",
+              });
             }
           }}
           className="m3-icon-btn absolute right-0 top-0 w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
@@ -312,10 +384,10 @@ function ShelfCard({
         {/* Bottom-right circular accent Play button (HomeScreen.kt line 285: 32dp) */}
         <button
           type="button"
-          disabled={item.trackIds.length === 0}
+          disabled={!hasTracks}
           onClick={(e) => {
             e.stopPropagation();
-            if (item.trackIds.length > 0) {
+            if (hasTracks) {
               void playTrack(item.trackIds[0], item.trackIds);
             }
           }}
@@ -330,101 +402,13 @@ function ShelfCard({
           <Icon name="play" size={20} />
         </button>
 
-        {menuPos &&
-          typeof document !== "undefined" &&
-          createPortal(
-            <>
-              <div
-                className="fixed inset-0 z-50"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setMenuPos(null);
-                }}
-              />
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="m3-menu-pop fixed z-[60] w-48 py-1.5 rounded-xl shadow-2xl border"
-                style={{
-                  left: menuPos.left,
-                  top: menuPos.top,
-                  backgroundColor: "var(--surface-3)",
-                  borderColor: "var(--outline)",
-                  boxShadow: "var(--shadow-elevated)",
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuPos(null);
-                    onOpen();
-                  }}
-                  className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                >
-                  Open {item.type}
-                </button>
-                <button
-                  type="button"
-                  disabled={item.trackIds.length === 0}
-                  onClick={() => {
-                    void enqueueTracks(item.trackIds, true);
-                    setMenuPos(null);
-                  }}
-                  className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium hover:bg-[var(--surface-variant)] disabled:opacity-38 cursor-pointer transition-colors"
-                >
-                  Play next
-                </button>
-                <button
-                  type="button"
-                  disabled={item.trackIds.length === 0}
-                  onClick={() => {
-                    void enqueueTracks(item.trackIds, false);
-                    setMenuPos(null);
-                  }}
-                  className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium hover:bg-[var(--surface-variant)] disabled:opacity-38 cursor-pointer transition-colors"
-                >
-                  Add to queue
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void toggleHomePin(item.type, item.rawId);
-                    setMenuPos(null);
-                  }}
-                  className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium flex items-center gap-3 hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                >
-                  <Icon name={isPinned ? "unpin" : "pin"} size={18} />
-                  <span>{isPinned ? "Unpin from Home" : "Pin to Home"}</span>
-                </button>
-                {isPinned && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={item.pinIndex <= 0}
-                      onClick={() => {
-                        void moveHomePin(item.type, item.rawId, -1);
-                        setMenuPos(null);
-                      }}
-                      className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium hover:bg-[var(--surface-variant)] disabled:opacity-38 cursor-pointer transition-colors"
-                    >
-                      Move pin left
-                    </button>
-                    <button
-                      type="button"
-                      disabled={item.pinIndex >= item.pinCount - 1}
-                      onClick={() => {
-                        void moveHomePin(item.type, item.rawId, 1);
-                        setMenuPos(null);
-                      }}
-                      className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium hover:bg-[var(--surface-variant)] disabled:opacity-38 cursor-pointer transition-colors"
-                    >
-                      Move pin right
-                    </button>
-                  </>
-                )}
-              </div>
-            </>,
-            document.body
-          )}
+        <ContextMenu
+          anchor={menuAnchor}
+          entries={menuEntries}
+          onClose={() => setMenuAnchor(null)}
+          triggerRef={moreBtnRef}
+          ariaLabel={`${item.title} options`}
+        />
       </div>
 
       <div className="w-full text-[14px] leading-[20px] font-semibold text-center truncate">

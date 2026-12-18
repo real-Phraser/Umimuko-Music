@@ -16,6 +16,8 @@ vi.mock("zustand", async (importOriginal) => {
 });
 import { Artwork } from "../components/Artwork";
 import { BouncingText, computeBounceOffset } from "../components/BouncingText";
+import { computeContextMenuPosition } from "../components/ContextMenu";
+import { FullPlayer } from "../components/FullPlayer";
 import { HoverLinkText } from "../components/HoverLinkText";
 import { LibraryView } from "../components/LibraryView";
 import { QueueDrawer } from "../components/QueueDrawer";
@@ -23,6 +25,7 @@ import { TrackRow } from "../components/TrackRow";
 import { useLibraryStore } from "../store/useLibraryStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import type { Track } from "../types/ipc";
+import { LibraryIndex } from "../utils/libraryIndex";
 import { computeVirtualRange } from "../utils/useVirtualList";
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
@@ -296,5 +299,109 @@ describe("Key UI components & virtualized lists", () => {
     });
     const albumsHtml = renderToStaticMarkup(<LibraryView />);
     expect(albumsHtml).toContain("Discovery");
+    expect(albumsHtml).toContain('aria-label="Options for Discovery"');
+  });
+
+  it("formats multi-artist slash strings with middle dot in TrackRow and FullPlayer", () => {
+    const collabTrack = makeTrack(1, {
+      title: "Sins of the Father",
+      artist: "KA / Roc Marciano",
+      album: "Descendants of Cain",
+    });
+    const rowHtml = renderToStaticMarkup(<TrackRow track={collabTrack} index={0} />);
+    expect(rowHtml).toContain("KA · Roc Marciano");
+    expect(rowHtml).not.toContain("KA / Roc Marciano");
+
+    usePlayerStore.setState({
+      fullPlayerOpen: true,
+      fullPlayerTab: "artwork",
+      playback: {
+        ...usePlayerStore.getState().playback,
+        currentTrackId: collabTrack.id,
+        currentTrack: collabTrack,
+      },
+    });
+    const fpHtml = renderToStaticMarkup(<FullPlayer />);
+    expect(fpHtml).toContain("KA · Roc Marciano");
+    expect(fpHtml).not.toContain("KA / Roc Marciano");
+  });
+
+  it("renders Album detail view with 56x56 header cover artwork and defaults to Track Number (↑) sort without mutating global sort", () => {
+    const t3 = makeTrack(2, {
+      id: "trk_3",
+      title: "Third Song",
+      album: "Ninth Day",
+      albumArtist: "He And His Friends",
+      trackNum: 3,
+      addedAt: 3000,
+      artworkPath: "/tmp/ninth-day.jpg",
+    });
+    const t1 = makeTrack(0, {
+      id: "trk_1",
+      title: "First Song",
+      album: "Ninth Day",
+      albumArtist: "He And His Friends",
+      trackNum: 1,
+      addedAt: 1000,
+      artworkPath: "/tmp/ninth-day.jpg",
+    });
+    const t2 = makeTrack(1, {
+      id: "trk_2",
+      title: "Second Song",
+      album: "Ninth Day",
+      albumArtist: "He And His Friends",
+      trackNum: 2,
+      addedAt: 2000,
+      artworkPath: "/tmp/ninth-day.jpg",
+    });
+    const allTracks = [t3, t1, t2];
+    const [albumGroup] = LibraryIndex.albums(allTracks);
+
+    useLibraryStore.setState({
+      activeNav: "library",
+      libraryTab: "albums",
+      tracks: allTracks,
+      sortBy: "addedAt",
+      sortDir: "desc",
+      selectedAlbumId: albumGroup.id,
+      selectedFilter: { kind: "album", value: albumGroup.id },
+    });
+
+    const html = renderToStaticMarkup(<LibraryView />);
+    expect(html).toContain("Sort: Track Number (↑)");
+    expect(html).toContain("!w-14 !h-14");
+    expect(html).toContain('src="asset:///tmp/ninth-day.jpg"');
+    const idx1 = html.indexOf("First Song");
+    const idx2 = html.indexOf("Second Song");
+    const idx3 = html.indexOf("Third Song");
+    expect(idx1).toBeGreaterThan(-1);
+    expect(idx1).toBeLessThan(idx2);
+    expect(idx2).toBeLessThan(idx3);
+    // Global Tracks sort stays untouched
+    expect(useLibraryStore.getState().sortBy).toBe("addedAt");
+    expect(useLibraryStore.getState().sortDir).toBe("desc");
+  });
+
+  it("flips and clamps ContextMenu positions near viewport edges", () => {
+    const nearBottomRight = computeContextMenuPosition(
+      {
+        kind: "rect",
+        rect: { left: 1140, top: 740, right: 1180, bottom: 780, width: 40, height: 40 },
+        align: "right",
+      },
+      { width: 220, height: 180 },
+      { width: 1200, height: 800 }
+    );
+    expect(nearBottomRight.top).toBeLessThan(740);
+    expect(nearBottomRight.transformOrigin).toBe("bottom right");
+
+    const pointNearEdge = computeContextMenuPosition(
+      { kind: "point", x: 1185, y: 785 },
+      { width: 220, height: 180 },
+      { width: 1200, height: 800 }
+    );
+    expect(pointNearEdge.left).toBeLessThanOrEqual(1200 - 220 - 8);
+    expect(pointNearEdge.top).toBeLessThanOrEqual(800 - 180 - 8);
+    expect(pointNearEdge.transformOrigin).toBe("bottom right");
   });
 });

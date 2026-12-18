@@ -1,5 +1,6 @@
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useLibraryStore } from "../store/useLibraryStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useSettingsStore } from "../store/useSettingsStore";
@@ -12,12 +13,274 @@ import {
   folderLeafName,
   parentDir,
   sortTracks,
+  type SortField,
+  type SortOrder,
 } from "../utils/libraryIndex";
 import { useVirtualList } from "../utils/useVirtualList";
 import { Artwork } from "./Artwork";
 import { AutoHideListScrollbar } from "./AutoHideListScrollbar";
-import { Icon } from "./Icon";
+import {
+  ContextMenu,
+  type ContextMenuAnchor,
+  type ContextMenuEntry,
+} from "./ContextMenu";
+import { Icon, type IconName } from "./Icon";
 import { TrackRow } from "./TrackRow";
+
+interface LibraryGroupItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  artworkPath: string | null;
+  accentColor: string | null;
+  tracks: Track[];
+}
+
+function CollectionGridCard({
+  group,
+  kind,
+  isPinned,
+  onOpen,
+  onPlayAll,
+  onPlayNext,
+  onAddToQueue,
+  onAddToPlaylist,
+  onTogglePin,
+  onRenamePlaylist,
+  onDeletePlaylist,
+  onRemoveFolder,
+}: {
+  group: LibraryGroupItem;
+  kind: "albums" | "artists" | "playlists" | "folders";
+  isPinned: boolean;
+  onOpen: () => void;
+  onPlayAll: () => void;
+  onPlayNext: () => void;
+  onAddToQueue: () => void;
+  onAddToPlaylist?: () => void;
+  onTogglePin?: () => void;
+  onRenamePlaylist?: () => void;
+  onDeletePlaylist?: () => void;
+  onRemoveFolder?: () => void;
+}) {
+  const [menuAnchor, setMenuAnchor] = useState<ContextMenuAnchor | null>(null);
+  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
+  const hasTracks = group.tracks.length > 0;
+
+  const openIcon: IconName =
+    kind === "albums"
+      ? "album"
+      : kind === "playlists"
+        ? "playlist"
+        : kind === "artists"
+          ? "artist"
+          : "folder";
+  const singularLabel =
+    kind === "albums"
+      ? "album"
+      : kind === "playlists"
+        ? "playlist"
+        : kind === "artists"
+          ? "artist"
+          : "folder";
+
+  const entries = useMemo<ContextMenuEntry[]>(() => {
+    const list: ContextMenuEntry[] = [
+      {
+        id: "open",
+        label: `Open ${singularLabel}`,
+        icon: openIcon,
+        onSelect: onOpen,
+      },
+      {
+        id: "play",
+        label: "Play all",
+        icon: "play",
+        disabled: !hasTracks,
+        onSelect: onPlayAll,
+      },
+      {
+        id: "play-next",
+        label: "Play next",
+        icon: "next",
+        disabled: !hasTracks,
+        onSelect: onPlayNext,
+      },
+      {
+        id: "add-queue",
+        label: "Add to queue",
+        icon: "queue",
+        disabled: !hasTracks,
+        onSelect: onAddToQueue,
+      },
+    ];
+
+    if (onAddToPlaylist) {
+      list.push({
+        id: "add-playlist",
+        label: "Add to playlist",
+        icon: "playlist_add",
+        disabled: !hasTracks,
+        onSelect: onAddToPlaylist,
+      });
+    }
+
+    if (onTogglePin) {
+      list.push(
+        { type: "divider", id: "div-pin" },
+        {
+          id: "pin",
+          label: isPinned ? "Unpin from Home" : "Pin to Home",
+          icon: isPinned ? "unpin" : "pin",
+          onSelect: onTogglePin,
+        }
+      );
+    }
+
+    if (onRenamePlaylist || onDeletePlaylist) {
+      list.push({ type: "divider", id: "div-pl-manage" });
+      if (onRenamePlaylist) {
+        list.push({
+          id: "rename",
+          label: "Rename playlist",
+          icon: "info",
+          onSelect: onRenamePlaylist,
+        });
+      }
+      if (onDeletePlaylist) {
+        list.push({
+          id: "delete",
+          label: "Delete playlist",
+          icon: "remove",
+          danger: true,
+          onSelect: onDeletePlaylist,
+        });
+      }
+    }
+
+    if (onRemoveFolder) {
+      list.push(
+        { type: "divider", id: "div-folder" },
+        {
+          id: "remove-folder",
+          label: "Remove folder",
+          icon: "remove",
+          danger: true,
+          onSelect: onRemoveFolder,
+        }
+      );
+    }
+
+    return list;
+  }, [
+    singularLabel,
+    openIcon,
+    onOpen,
+    hasTracks,
+    onPlayAll,
+    onPlayNext,
+    onAddToQueue,
+    onAddToPlaylist,
+    onTogglePin,
+    isPinned,
+    onRenamePlaylist,
+    onDeletePlaylist,
+    onRemoveFolder,
+  ]);
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onOpen}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onOpen();
+        }
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setMenuAnchor({ kind: "point", x: e.clientX, y: e.clientY });
+      }}
+      className="m3-card group relative text-center p-4 rounded-[20px] flex flex-col items-center gap-2 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+      style={{ backgroundColor: "var(--surface-1)" }}
+    >
+      <div className="relative w-full h-[116px] flex items-center justify-center">
+        <div className="overflow-hidden rounded-[28px]">
+          <Artwork
+            artworkPath={group.artworkPath}
+            accentColor={group.accentColor}
+            alt={group.title}
+            size="lg"
+            rounded="rounded-[28px]"
+            className="m3-card-art !w-[112px] !h-[112px]"
+          />
+        </div>
+
+        <button
+          ref={moreBtnRef}
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (menuAnchor) {
+              setMenuAnchor(null);
+            } else {
+              setMenuAnchor({
+                kind: "rect",
+                rect: e.currentTarget.getBoundingClientRect(),
+                align: "right",
+              });
+            }
+          }}
+          className="m3-icon-btn absolute right-0 top-0 w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
+          style={{ color: "var(--text-primary)" }}
+          aria-label={`Options for ${group.title}`}
+          title="Options"
+        >
+          <Icon name="more" size={20} className="relative z-10" />
+        </button>
+
+        <button
+          type="button"
+          disabled={!hasTracks}
+          onClick={(e) => {
+            e.stopPropagation();
+            onPlayAll();
+          }}
+          className="absolute right-0 bottom-0 w-8 h-8 rounded-full flex items-center justify-center shadow-md opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all duration-150 hover:scale-105 active:scale-95 disabled:opacity-0 cursor-pointer"
+          style={{
+            backgroundColor: "var(--accent)",
+            color: "var(--on-accent)",
+          }}
+          aria-label={`Play ${group.title}`}
+          title="Play"
+        >
+          <Icon name="play" size={18} />
+        </button>
+      </div>
+
+      <div className="w-full text-[14px] leading-[20px] font-medium truncate">
+        {group.title}
+      </div>
+      <div
+        className="w-full text-[11px] leading-[16px] truncate"
+        style={{ color: "var(--text-secondary)" }}
+      >
+        {group.subtitle}
+      </div>
+
+      <ContextMenu
+        anchor={menuAnchor}
+        entries={entries}
+        onClose={() => setMenuAnchor(null)}
+        triggerRef={moreBtnRef}
+        ariaLabel={`${group.title} options`}
+      />
+    </div>
+  );
+}
 
 interface LibraryViewProps {
   canGoBack?: boolean;
@@ -52,25 +315,44 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
   const deletePlaylist = useLibraryStore((s) => s.deletePlaylist);
   const toggleHomePin = useLibraryStore((s) => s.toggleHomePin);
   const openDialog = useLibraryStore((s) => s.openDialog);
+  const openPlaylistPicker = useLibraryStore((s) => s.openPlaylistPicker);
   const scanFolders = useLibraryStore((s) => s.scanFolders);
   const addFolder = useSettingsStore((s) => s.addFolder);
   const removeFolder = useSettingsStore((s) => s.removeFolder);
   const playTrack = usePlayerStore((s) => s.playTrack);
+  const enqueueTracks = usePlayerStore((s) => s.enqueueTracks);
 
   const [searchOpen, setSearchOpen] = useState(activeNav === "search");
-  const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  const [sortMenuAnchor, setSortMenuAnchor] = useState<ContextMenuAnchor | null>(null);
+  const sortBtnRef = useRef<HTMLButtonElement | null>(null);
   const [newPlaylistModal, setNewPlaylistModal] = useState(false);
-  const [renamePlaylistModal, setRenamePlaylistModal] = useState(false);
+  const [renameTargetPlaylist, setRenameTargetPlaylist] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
   const [renamePlaylistName, setRenamePlaylistName] = useState("");
-  const [deletePlaylistConfirm, setDeletePlaylistConfirm] = useState(false);
+  const [deleteTargetPlaylist, setDeleteTargetPlaylist] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
   const [newPlaylistName, setNewPlaylistName] = useState("");
   const [playlistSorted, setPlaylistSorted] = useState(false);
-  const [openMenuTrackIndex, setOpenMenuTrackIndex] = useState<number | null>(null);
+  const [albumSortOverride, setAlbumSortOverride] = useState<{
+    sortBy: SortField;
+    sortDir: SortOrder;
+  } | null>(null);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const activeAlbumId =
+    selectedFilter?.kind === "album" ? selectedFilter.value : null;
 
   useEffect(() => {
     setPlaylistSorted(false);
   }, [selectedPlaylistId]);
+
+  useEffect(() => {
+    setAlbumSortOverride(null);
+  }, [activeAlbumId]);
 
   useEffect(() => {
     if (activeNav === "search") {
@@ -85,6 +367,14 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
 
   const allAlbums = useMemo(() => LibraryIndex.albums(tracks), [tracks]);
   const allArtists = useMemo(() => LibraryIndex.artists(tracks), [tracks]);
+
+  const isAlbumDetail = selectedFilter?.kind === "album";
+  const effectiveSortBy: SortField = isAlbumDetail
+    ? (albumSortOverride?.sortBy ?? "trackNum")
+    : sortBy;
+  const effectiveSortDir: SortOrder = isAlbumDetail
+    ? (albumSortOverride?.sortDir ?? "asc")
+    : sortDir;
 
   const filteredAndSortedTracks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -108,7 +398,7 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
           const keys = (split.length > 0 ? split : ["Unknown artist"]).map((a) =>
             ArtistNames.key(a)
           );
-          if (!keys.includes(selectedFilter.value)) return false;
+          if (!keys.includes(ArtistNames.key(selectedFilter.value))) return false;
         }
         if (
           selectedFilter.kind === "folder" &&
@@ -127,8 +417,16 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
       );
     });
 
-    return sortTracks(list, sortBy, sortDir);
-  }, [tracks, allAlbums, activeNav, selectedFilter, searchQuery, sortBy, sortDir]);
+    return sortTracks(list, effectiveSortBy, effectiveSortDir);
+  }, [
+    tracks,
+    allAlbums,
+    activeNav,
+    selectedFilter,
+    searchQuery,
+    effectiveSortBy,
+    effectiveSortDir,
+  ]);
 
   const albums = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -266,7 +564,7 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
   const showGroups =
     inCollection && selectedFilter === null && activePlaylist === null;
 
-  const visibleGroups =
+  const visibleGroups: LibraryGroupItem[] =
     libraryTab === "albums"
       ? albums
       : libraryTab === "artists"
@@ -280,26 +578,29 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
   const countInHeader =
     selectedFilter === null &&
     activePlaylist === null &&
-    (activeNav === "library" &&
-      (libraryTab === "songs" ||
-        libraryTab === "albums" ||
-        libraryTab === "artists"));
+    activeNav === "library" &&
+    (libraryTab === "songs" ||
+      libraryTab === "albums" ||
+      libraryTab === "artists");
 
   const displayedTracks = useMemo(() => {
     if (!activePlaylist) return filteredAndSortedTracks;
     return playlistSorted
       ? sortTracks(activePlaylistTracks, sortBy, sortDir)
       : activePlaylistTracks;
-  }, [activePlaylist, activePlaylistTracks, playlistSorted, filteredAndSortedTracks, sortBy, sortDir]);
+  }, [
+    activePlaylist,
+    activePlaylistTracks,
+    playlistSorted,
+    filteredAndSortedTracks,
+    sortBy,
+    sortDir,
+  ]);
 
   const displayedTrackIds = useMemo(
     () => displayedTracks.map((t) => t.id),
     [displayedTracks]
   );
-
-  useEffect(() => {
-    setOpenMenuTrackIndex(null);
-  }, [displayedTracks]);
 
   useEffect(() => {
     if (listScrollRef.current) {
@@ -311,17 +612,51 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
     (idx: number) => (displayedTracks[idx]?.durationMs > 0 ? 84 : 68),
     [displayedTracks]
   );
-  const pinnedTrackIndices = useMemo(
-    () => (openMenuTrackIndex !== null ? [openMenuTrackIndex] : undefined),
-    [openMenuTrackIndex]
-  );
   const virtualTracks = useVirtualList({
     scrollRef: listScrollRef,
     count: !showGroups ? displayedTracks.length : 0,
     getItemHeight: getTrackRowHeight,
     overscan: 8,
-    pinnedIndices: pinnedTrackIndices,
   });
+
+  const activeAlbumGroup = useMemo(
+    () =>
+      selectedFilter?.kind === "album"
+        ? allAlbums.find((a) => a.id === selectedFilter.value) ?? null
+        : null,
+    [allAlbums, selectedFilter]
+  );
+
+  // Header artwork for Album & Playlist detail views (#5)
+  const headerArtwork = useMemo<{
+    show: boolean;
+    artworkPath: string | null;
+    accentColor: string | null;
+  }>(() => {
+    if (selectedFilter?.kind === "album") {
+      return {
+        show: true,
+        artworkPath:
+          activeAlbumGroup?.artworkPath ??
+          displayedTracks.find((t) => t.artworkPath)?.artworkPath ??
+          null,
+        accentColor:
+          activeAlbumGroup?.accentColor ??
+          displayedTracks.find((t) => t.accentColor)?.accentColor ??
+          null,
+      };
+    }
+    if (activePlaylist) {
+      return {
+        show: true,
+        artworkPath:
+          activePlaylistTracks.find((t) => t.artworkPath)?.artworkPath ?? null,
+        accentColor:
+          activePlaylistTracks.find((t) => t.accentColor)?.accentColor ?? null,
+      };
+    }
+    return { show: false, artworkPath: null, accentColor: null };
+  }, [selectedFilter, activeAlbumGroup, displayedTracks, activePlaylist, activePlaylistTracks]);
 
   // Header title & subtitle matching LibraryPanel.kt lines 363-445
   let title = "Tracks";
@@ -337,13 +672,14 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
       title = folderLeafName(selectedFilter.value);
       subtitle = `${countLabel(displayedTracks.length, "track")} · ${selectedFilter.value}`;
     } else if (selectedFilter.kind === "album") {
-      const grp = allAlbums.find((a) => a.id === selectedFilter.value);
-      title = grp?.title ?? selectedFilter.value;
-      subtitle = grp
-        ? `${grp.subtitle} · ${countLabel(displayedTracks.length, "track")}`
+      title = activeAlbumGroup?.title ?? selectedFilter.value;
+      subtitle = activeAlbumGroup
+        ? `${activeAlbumGroup.subtitle} · ${countLabel(displayedTracks.length, "track")}`
         : countLabel(displayedTracks.length, "track");
     } else {
-      const grp = allArtists.find((a) => a.id === selectedFilter.value);
+      const grp = allArtists.find(
+        (a) => a.id === ArtistNames.key(selectedFilter.value)
+      );
       title = grp?.title ?? selectedFilter.value;
       subtitle = countLabel(displayedTracks.length, "track");
     }
@@ -365,7 +701,60 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
   }
 
   const activeSortLabel =
-    SORT_OPTIONS.find((o) => o.field === sortBy)?.label ?? "Title";
+    SORT_OPTIONS.find((o) => o.field === effectiveSortBy)?.label ?? "Title";
+
+  const handleSelectSortField = useCallback(
+    (field: SortField) => {
+      if (isAlbumDetail) {
+        setAlbumSortOverride((prev) => {
+          const curField = prev?.sortBy ?? "trackNum";
+          const curDir = prev?.sortDir ?? "asc";
+          const nextDir: SortOrder =
+            curField === field && curDir === "asc" ? "desc" : "asc";
+          return { sortBy: field, sortDir: nextDir };
+        });
+        return;
+      }
+      setSort(field);
+      if (activePlaylist) {
+        setPlaylistSorted(true);
+      }
+    },
+    [isAlbumDetail, setSort, activePlaylist]
+  );
+
+  const sortMenuEntries = useMemo<ContextMenuEntry[]>(() => {
+    const list: ContextMenuEntry[] = [];
+    if (activePlaylist && playlistSorted) {
+      list.push(
+        {
+          id: "playlist-order",
+          label: "Playlist order",
+          icon: "playlist",
+          onSelect: () => setPlaylistSorted(false),
+        },
+        { type: "divider", id: "div-pl-order" }
+      );
+    }
+    for (const opt of SORT_OPTIONS) {
+      const isSelected =
+        effectiveSortBy === opt.field && (!activePlaylist || playlistSorted);
+      list.push({
+        id: `sort:${opt.field}`,
+        label: opt.label,
+        selected: isSelected,
+        trailing: isSelected ? (effectiveSortDir === "asc" ? "↑" : "↓") : undefined,
+        onSelect: () => handleSelectSortField(opt.field),
+      });
+    }
+    return list;
+  }, [
+    activePlaylist,
+    playlistSorted,
+    effectiveSortBy,
+    effectiveSortDir,
+    handleSelectSortField,
+  ]);
 
   const showActionBar = !(showGroups && countInHeader);
 
@@ -403,7 +792,10 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
         activeNav: "library",
         libraryTab: "artists",
         selectedPlaylistId: null,
-        selectedFilter: { kind: "artist", value: artistName || "Unknown Artist" },
+        selectedFilter: {
+          kind: "artist",
+          value: ArtistNames.key(artistName || "Unknown artist"),
+        },
       });
     },
     [drillInto]
@@ -415,12 +807,12 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-[10px]">
       {/* Content Header (LibraryPanel.kt lines 431-491) */}
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-3 shrink-0">
         <div
           className="shrink-0 overflow-hidden transition-all duration-200"
           style={{
             width: showBack ? 40 : 0,
-            marginRight: showBack ? 0 : -8,
+            marginRight: showBack ? 0 : -12,
             opacity: showBack ? 1 : 0,
             transform: showBack ? "translateX(0)" : "translateX(-8px)",
             pointerEvents: showBack ? "auto" : "none",
@@ -439,6 +831,17 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
             <Icon name="back" size={24} className="relative z-10" />
           </button>
         </div>
+
+        {headerArtwork.show && (
+          <Artwork
+            artworkPath={headerArtwork.artworkPath}
+            accentColor={headerArtwork.accentColor}
+            alt={title}
+            size="md"
+            rounded="rounded-[14px]"
+            className="!w-14 !h-14 shrink-0 shadow-sm"
+          />
+        )}
 
         <div className="min-w-0 flex-1">
           <h1 className="text-[28px] leading-[36px] font-normal truncate">
@@ -538,81 +941,41 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
 
           {!showGroups && (
             <>
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setSortMenuOpen((v) => !v)}
-                  className="h-10 px-3 rounded-full text-[12px] leading-[16px] font-medium flex items-center cursor-pointer hover:bg-[var(--surface-variant)] transition-colors"
-                  style={{
-                    border: "1px solid var(--outline-strong)",
-                    color: "var(--accent)",
-                  }}
-                >
-                  <span>
-                    {activePlaylist && !playlistSorted
-                      ? "Sort: Playlist order"
-                      : `Sort: ${activeSortLabel} (${sortDir === "asc" ? "↑" : "↓"})`}
-                  </span>
-                </button>
-                {sortMenuOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-30"
-                      onClick={() => setSortMenuOpen(false)}
-                    />
-                    <div
-                      className="m3-menu-pop absolute right-0 top-11 z-40 w-48 py-1.5 rounded-xl shadow-2xl border"
-                      style={{
-                        backgroundColor: "var(--surface-3)",
-                        borderColor: "var(--outline)",
-                        boxShadow: "var(--shadow-elevated)",
-                      }}
-                    >
-                      {activePlaylist && playlistSorted && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPlaylistSorted(false);
-                            setSortMenuOpen(false);
-                          }}
-                          className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] font-medium hover:bg-[var(--surface-variant)] cursor-pointer transition-colors border-b"
-                          style={{
-                            borderColor: "var(--outline)",
-                            color: "var(--text-secondary)",
-                          }}
-                        >
-                          Playlist order
-                        </button>
-                      )}
-                      {SORT_OPTIONS.map((opt) => {
-                        const isSelected =
-                          sortBy === opt.field && (!activePlaylist || playlistSorted);
-                        return (
-                          <button
-                            key={opt.field}
-                            type="button"
-                            onClick={() => {
-                              setSort(opt.field);
-                              if (activePlaylist) setPlaylistSorted(true);
-                              setSortMenuOpen(false);
-                            }}
-                            className="w-full px-3.5 py-2.5 text-left text-[13px] leading-[18px] flex items-center justify-between hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                            style={{
-                              fontWeight: isSelected ? 600 : 500,
-                              color: isSelected ? "var(--accent)" : "var(--text-primary)",
-                            }}
-                          >
-                            <span>{opt.label}</span>
-                            {isSelected && (
-                              <span>{sortDir === "asc" ? "↑" : "↓"}</span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </>
-                )}
-              </div>
+              <button
+                ref={sortBtnRef}
+                type="button"
+                onClick={(e) => {
+                  if (sortMenuAnchor) {
+                    setSortMenuAnchor(null);
+                  } else {
+                    setSortMenuAnchor({
+                      kind: "rect",
+                      rect: e.currentTarget.getBoundingClientRect(),
+                      align: "right",
+                    });
+                  }
+                }}
+                className="h-10 px-3 rounded-full text-[12px] leading-[16px] font-medium flex items-center cursor-pointer hover:bg-[var(--surface-variant)] transition-colors"
+                style={{
+                  border: "1px solid var(--outline-strong)",
+                  color: "var(--accent)",
+                }}
+              >
+                <span>
+                  {activePlaylist && !playlistSorted
+                    ? "Sort: Playlist order"
+                    : `Sort: ${activeSortLabel} (${effectiveSortDir === "asc" ? "↑" : "↓"})`}
+                </span>
+              </button>
+
+              <ContextMenu
+                anchor={sortMenuAnchor}
+                entries={sortMenuEntries}
+                onClose={() => setSortMenuAnchor(null)}
+                triggerRef={sortBtnRef}
+                ariaLabel="Sort options"
+                widthClass="w-52"
+              />
 
               {activeNav === "library" &&
                 libraryTab === "songs" &&
@@ -693,7 +1056,10 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
                 type="button"
                 onClick={() => {
                   setRenamePlaylistName(activePlaylist.name);
-                  setRenamePlaylistModal(true);
+                  setRenameTargetPlaylist({
+                    id: activePlaylist.id,
+                    name: activePlaylist.name,
+                  });
                 }}
                 className="h-10 px-3 rounded-full text-[14px] leading-[20px] font-medium hover:bg-[var(--surface-variant)] cursor-pointer"
                 style={{ color: "var(--accent)" }}
@@ -702,7 +1068,12 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
               </button>
               <button
                 type="button"
-                onClick={() => setDeletePlaylistConfirm(true)}
+                onClick={() =>
+                  setDeleteTargetPlaylist({
+                    id: activePlaylist.id,
+                    name: activePlaylist.name,
+                  })
+                }
                 className="h-10 px-3 rounded-full text-[14px] leading-[20px] font-medium hover:bg-[var(--surface-variant)] cursor-pointer"
                 style={{ color: "var(--accent)" }}
               >
@@ -767,52 +1138,109 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
                 gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))",
               }}
             >
-              {visibleGroups.map((group) => (
-                <button
-                  key={group.id}
-                  type="button"
-                  onClick={() => {
-                    if (libraryTab === "playlists") {
-                      drillInto({ selectedPlaylistId: group.id });
-                    } else if (libraryTab === "albums") {
-                      drillInto({
-                        selectedAlbumId: group.id,
-                        selectedFilter: { kind: "album", value: group.id },
-                      });
-                    } else if (libraryTab === "artists") {
-                      drillInto({
-                        selectedFilter: { kind: "artist", value: group.id },
-                      });
-                    } else if (libraryTab === "folders") {
-                      drillInto({
-                        selectedFilter: { kind: "folder", value: group.id },
-                      });
+              {visibleGroups.map((group) => {
+                const groupTrackIds = group.tracks.map((t) => t.id);
+                const groupKind =
+                  libraryTab === "playlists" ||
+                  libraryTab === "artists" ||
+                  libraryTab === "folders"
+                    ? libraryTab
+                    : "albums";
+                const isPinned =
+                  groupKind === "albums"
+                    ? homePins.some((p) => p.type === "album" && p.id === group.id)
+                    : groupKind === "playlists"
+                      ? homePins.some(
+                          (p) => p.type === "playlist" && p.id === group.id
+                        )
+                      : false;
+
+                const openGroup = () => {
+                  if (libraryTab === "playlists") {
+                    drillInto({ selectedPlaylistId: group.id });
+                  } else if (libraryTab === "albums") {
+                    drillInto({
+                      selectedAlbumId: group.id,
+                      selectedFilter: { kind: "album", value: group.id },
+                    });
+                  } else if (libraryTab === "artists") {
+                    drillInto({
+                      selectedFilter: { kind: "artist", value: group.id },
+                    });
+                  } else if (libraryTab === "folders") {
+                    drillInto({
+                      selectedFilter: { kind: "folder", value: group.id },
+                    });
+                  }
+                };
+
+                return (
+                  <CollectionGridCard
+                    key={group.id}
+                    group={group}
+                    kind={groupKind}
+                    isPinned={isPinned}
+                    onOpen={openGroup}
+                    onPlayAll={() => {
+                      if (groupTrackIds.length > 0) {
+                        void playTrack(groupTrackIds[0], groupTrackIds);
+                      }
+                    }}
+                    onPlayNext={() => {
+                      if (groupTrackIds.length > 0) {
+                        void enqueueTracks(groupTrackIds, true);
+                      }
+                    }}
+                    onAddToQueue={() => {
+                      if (groupTrackIds.length > 0) {
+                        void enqueueTracks(groupTrackIds, false);
+                      }
+                    }}
+                    onAddToPlaylist={
+                      groupKind !== "playlists"
+                        ? () => openPlaylistPicker(groupTrackIds)
+                        : undefined
                     }
-                  }}
-                  className="m3-card text-center p-4 rounded-[20px] flex flex-col items-center gap-2 cursor-pointer"
-                  style={{ backgroundColor: "var(--surface-1)" }}
-                >
-                  <div className="overflow-hidden rounded-[28px]">
-                    <Artwork
-                      artworkPath={group.artworkPath}
-                      accentColor={group.accentColor}
-                      alt={group.title}
-                      size="lg"
-                      rounded="rounded-[28px]"
-                      className="m3-card-art !w-[112px] !h-[112px]"
-                    />
-                  </div>
-                  <div className="w-full text-[14px] leading-[20px] font-medium truncate">
-                    {group.title}
-                  </div>
-                  <div
-                    className="w-full text-[11px] leading-[16px] truncate"
-                    style={{ color: "var(--text-secondary)" }}
-                  >
-                    {group.subtitle}
-                  </div>
-                </button>
-              ))}
+                    onTogglePin={
+                      groupKind === "albums"
+                        ? () => void toggleHomePin("album", group.id)
+                        : groupKind === "playlists"
+                          ? () => void toggleHomePin("playlist", group.id)
+                          : undefined
+                    }
+                    onRenamePlaylist={
+                      groupKind === "playlists"
+                        ? () => {
+                            setRenamePlaylistName(group.title);
+                            setRenameTargetPlaylist({
+                              id: group.id,
+                              name: group.title,
+                            });
+                          }
+                        : undefined
+                    }
+                    onDeletePlaylist={
+                      groupKind === "playlists"
+                        ? () =>
+                            setDeleteTargetPlaylist({
+                              id: group.id,
+                              name: group.title,
+                            })
+                        : undefined
+                    }
+                    onRemoveFolder={
+                      groupKind === "folders"
+                        ? () => {
+                            void (async () => {
+                              await removeFolder(group.id);
+                              await scanFolders();
+                            })();
+                          }
+                        : undefined
+                    }
+                  />
+                );
+              })}
             </div>
           )
         ) : displayedTracks.length === 0 ? (
@@ -852,27 +1280,18 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
                     top: vItem.top,
                     left: 0,
                     right: 0,
-                    zIndex: openMenuTrackIndex === vItem.index ? 40 : 1,
                   }}
                 >
                   <TrackRow
                     track={track}
                     index={vItem.index}
                     queueIds={displayedTrackIds}
-                    openUpward={
-                      displayedTracks.length > 4 &&
-                      vItem.index >= displayedTracks.length - 3
-                    }
-                    onMenuOpenChange={(open) =>
-                      setOpenMenuTrackIndex((prev) =>
-                        open ? vItem.index : prev === vItem.index ? null : prev
-                      )
-                    }
                     onOpenAlbum={handleOpenAlbumFromRow}
                     onOpenArtist={handleOpenArtistFromRow}
                     onRemoveFromPlaylist={
                       activePlaylist
-                        ? () => void removeTrackFromPlaylist(activePlaylist.id, track.id)
+                        ? () =>
+                            void removeTrackFromPlaylist(activePlaylist.id, track.id)
                         : undefined
                     }
                   />
@@ -885,174 +1304,194 @@ export function LibraryView({ canGoBack = true, onBack }: LibraryViewProps) {
         <AutoHideListScrollbar scrollRef={listScrollRef} />
       </div>
 
-      {/* New Playlist Modal (LibraryPanel.kt lines 695-707) */}
-      {newPlaylistModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/55 backdrop-blur-[2px]"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setNewPlaylistModal(false);
-          }}
-        >
-          <form
-            onSubmit={(e) => void handleCreatePlaylist(e)}
-            className="w-full max-w-[400px] p-6 rounded-[28px] flex flex-col gap-[18px] shadow-2xl"
-            style={{
-              backgroundColor: "var(--surface-2)",
-              border: "1px solid var(--outline)",
+      {/* New Playlist Modal */}
+      {newPlaylistModal &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[105] flex items-center justify-center p-6 bg-black/55 backdrop-blur-[2px]"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setNewPlaylistModal(false);
             }}
           >
-            <h2 className="text-[22px] leading-[28px] font-normal">
-              New playlist
-            </h2>
-            <label className="block space-y-1">
-              <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
-                Playlist name
-              </span>
-              <input
-                type="text"
-                autoFocus
-                value={newPlaylistName}
-                onChange={(e) => setNewPlaylistName(e.target.value)}
-                placeholder="Playlist name"
-                className="w-full px-3.5 py-2.5 rounded-xl text-sm outline-none border border-[var(--outline-strong)] focus:border-[var(--accent)] transition-colors"
-                style={{
-                  backgroundColor: "var(--surface-1)",
-                }}
-              />
-            </label>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setNewPlaylistModal(false)}
-                className="h-10 px-4 rounded-full text-sm font-medium hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                style={{ color: "var(--accent)" }}
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={!newPlaylistName.trim()}
-                className="h-10 px-4 rounded-full text-sm font-medium hover:bg-[var(--surface-variant)] disabled:opacity-40 cursor-pointer transition-colors"
-                style={{ color: "var(--accent)" }}
-              >
-                Save
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+            <form
+              onSubmit={(e) => void handleCreatePlaylist(e)}
+              className="w-full max-w-[400px] p-6 rounded-[28px] flex flex-col gap-[18px] shadow-2xl"
+              style={{
+                backgroundColor: "var(--surface-2)",
+                border: "1px solid var(--outline)",
+                color: "var(--text-primary)",
+              }}
+            >
+              <h2 className="text-[22px] leading-[28px] font-normal">
+                New playlist
+              </h2>
+              <label className="block space-y-1">
+                <span
+                  className="text-xs font-medium"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  Playlist name
+                </span>
+                <input
+                  type="text"
+                  autoFocus
+                  value={newPlaylistName}
+                  onChange={(e) => setNewPlaylistName(e.target.value)}
+                  placeholder="Playlist name"
+                  className="w-full px-3.5 py-2.5 rounded-xl text-sm outline-none border border-[var(--outline-strong)] focus:border-[var(--accent)] transition-colors"
+                  style={{
+                    backgroundColor: "var(--surface-1)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+              </label>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNewPlaylistModal(false)}
+                  className="h-10 px-4 rounded-full text-sm font-medium hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
+                  style={{ color: "var(--accent)" }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={!newPlaylistName.trim()}
+                  className="h-10 px-4 rounded-full text-sm font-medium hover:bg-[var(--surface-variant)] disabled:opacity-40 cursor-pointer transition-colors"
+                  style={{ color: "var(--accent)" }}
+                >
+                  Save
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
 
       {/* Rename Playlist Modal */}
-      {renamePlaylistModal && activePlaylist && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/55 backdrop-blur-[2px]"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setRenamePlaylistModal(false);
-          }}
-        >
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const trimmed = renamePlaylistName.trim();
-              if (!trimmed) return;
-              await renamePlaylist(activePlaylist.id, trimmed);
-              setRenamePlaylistModal(false);
-            }}
-            className="w-full max-w-[400px] p-6 rounded-[28px] flex flex-col gap-[18px] shadow-2xl"
-            style={{
-              backgroundColor: "var(--surface-2)",
-              border: "1px solid var(--outline)",
-            }}
-          >
-            <h2 className="text-[22px] leading-[28px] font-normal">
-              Rename playlist
-            </h2>
-            <label className="block space-y-1">
-              <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
-                Playlist name
-              </span>
-              <input
-                type="text"
-                autoFocus
-                value={renamePlaylistName}
-                onChange={(e) => setRenamePlaylistName(e.target.value)}
-                placeholder="Playlist name"
-                className="w-full px-3.5 py-2.5 rounded-xl text-sm outline-none border border-[var(--outline-strong)] focus:border-[var(--accent)] transition-colors"
-                style={{
-                  backgroundColor: "var(--surface-1)",
-                }}
-              />
-            </label>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setRenamePlaylistModal(false)}
-                className="h-10 px-4 rounded-full text-sm font-medium hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                style={{ color: "var(--accent)" }}
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={!renamePlaylistName.trim()}
-                className="h-10 px-4 rounded-full text-sm font-medium hover:bg-[var(--surface-variant)] disabled:opacity-40 cursor-pointer transition-colors"
-                style={{ color: "var(--accent)" }}
-              >
-                Save
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Delete Playlist Confirmation (LibraryPanel.kt lines 722-727) */}
-      {deletePlaylistConfirm && activePlaylist && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/55 backdrop-blur-[2px]"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setDeletePlaylistConfirm(false);
-          }}
-        >
+      {renameTargetPlaylist &&
+        typeof document !== "undefined" &&
+        createPortal(
           <div
-            className="w-full max-w-[400px] p-6 rounded-[28px] flex flex-col gap-[18px] shadow-2xl"
-            style={{
-              backgroundColor: "var(--surface-2)",
-              border: "1px solid var(--outline)",
+            className="fixed inset-0 z-[105] flex items-center justify-center p-6 bg-black/55 backdrop-blur-[2px]"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setRenameTargetPlaylist(null);
             }}
           >
-            <h2 className="text-[22px] leading-[28px] font-normal">
-              Delete playlist?
-            </h2>
-            <p
-              className="text-[14px] leading-[20px]"
-              style={{ color: "var(--text-secondary)" }}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const trimmed = renamePlaylistName.trim();
+                if (!trimmed) return;
+                await renamePlaylist(renameTargetPlaylist.id, trimmed);
+                setRenameTargetPlaylist(null);
+              }}
+              className="w-full max-w-[400px] p-6 rounded-[28px] flex flex-col gap-[18px] shadow-2xl"
+              style={{
+                backgroundColor: "var(--surface-2)",
+                border: "1px solid var(--outline)",
+                color: "var(--text-primary)",
+              }}
             >
-              The playlist is removed. Your music files stay on disk.
-            </p>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setDeletePlaylistConfirm(false)}
-                className="h-10 px-4 rounded-full text-sm font-medium hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
-                style={{ color: "var(--accent)" }}
+              <h2 className="text-[22px] leading-[28px] font-normal">
+                Rename playlist
+              </h2>
+              <label className="block space-y-1">
+                <span
+                  className="text-xs font-medium"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  Playlist name
+                </span>
+                <input
+                  type="text"
+                  autoFocus
+                  value={renamePlaylistName}
+                  onChange={(e) => setRenamePlaylistName(e.target.value)}
+                  placeholder="Playlist name"
+                  className="w-full px-3.5 py-2.5 rounded-xl text-sm outline-none border border-[var(--outline-strong)] focus:border-[var(--accent)] transition-colors"
+                  style={{
+                    backgroundColor: "var(--surface-1)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+              </label>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRenameTargetPlaylist(null)}
+                  className="h-10 px-4 rounded-full text-sm font-medium hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
+                  style={{ color: "var(--accent)" }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={!renamePlaylistName.trim()}
+                  className="h-10 px-4 rounded-full text-sm font-medium hover:bg-[var(--surface-variant)] disabled:opacity-40 cursor-pointer transition-colors"
+                  style={{ color: "var(--accent)" }}
+                >
+                  Save
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
+
+      {/* Delete Playlist Confirmation */}
+      {deleteTargetPlaylist &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[105] flex items-center justify-center p-6 bg-black/55 backdrop-blur-[2px]"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setDeleteTargetPlaylist(null);
+            }}
+          >
+            <div
+              className="w-full max-w-[400px] p-6 rounded-[28px] flex flex-col gap-[18px] shadow-2xl"
+              style={{
+                backgroundColor: "var(--surface-2)",
+                border: "1px solid var(--outline)",
+                color: "var(--text-primary)",
+              }}
+            >
+              <h2 className="text-[22px] leading-[28px] font-normal">
+                Delete playlist?
+              </h2>
+              <p
+                className="text-[14px] leading-[20px]"
+                style={{ color: "var(--text-secondary)" }}
               >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await deletePlaylist(activePlaylist.id);
-                  setDeletePlaylistConfirm(false);
-                }}
-                className="h-10 px-4 rounded-full text-sm font-medium hover:bg-[var(--danger-container)] cursor-pointer transition-colors"
-                style={{ color: "var(--danger)" }}
-              >
-                Delete
-              </button>
+                The playlist is removed. Your music files stay on disk.
+              </p>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteTargetPlaylist(null)}
+                  className="h-10 px-4 rounded-full text-sm font-medium hover:bg-[var(--surface-variant)] cursor-pointer transition-colors"
+                  style={{ color: "var(--accent)" }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await deletePlaylist(deleteTargetPlaylist.id);
+                    setDeleteTargetPlaylist(null);
+                  }}
+                  className="h-10 px-4 rounded-full text-sm font-medium hover:bg-[var(--danger-container)] cursor-pointer transition-colors"
+                  style={{ color: "var(--danger)" }}
+                >
+                  Delete
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

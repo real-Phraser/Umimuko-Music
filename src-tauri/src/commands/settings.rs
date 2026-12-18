@@ -87,6 +87,8 @@ pub struct AppSettingsDto {
     pub reduce_animations: bool,
     #[serde(default)]
     pub full_player_os_fullscreen: bool,
+    #[serde(default)]
+    pub remember_mini_player_position: bool,
     #[serde(default = "default_lyrics_source")]
     pub lyrics_source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,6 +113,7 @@ impl Default for AppSettingsDto {
             show_mini_player_on_close: false,
             reduce_animations: false,
             full_player_os_fullscreen: false,
+            remember_mini_player_position: false,
             lyrics_source: default_lyrics_source(),
             shortcut_bindings: None,
         }
@@ -228,6 +231,7 @@ mod tests {
             close_to_tray: true,
             startup_intro: false,
             playback_rate: 1.5,
+            remember_mini_player_position: true,
             ..AppSettingsDto::default()
         };
         save_app_settings_to_db(&db, &custom).unwrap();
@@ -236,6 +240,7 @@ mod tests {
         assert!(loaded.minimize_to_tray);
         assert!(loaded.close_to_tray);
         assert!(!loaded.startup_intro);
+        assert!(loaded.remember_mini_player_position);
         assert!((loaded.playback_rate - 1.5).abs() < f32::EPSILON);
 
         // Legacy JSON missing new fields should still deserialize with defaults.
@@ -266,6 +271,7 @@ mod tests {
         assert!(migrated.minimize_to_tray);
         assert!(!migrated.close_to_tray);
         assert!(migrated.startup_intro);
+        assert!(!migrated.remember_mini_player_position);
         assert!((migrated.playback_rate - 1.0).abs() < f32::EPSILON);
     }
 }

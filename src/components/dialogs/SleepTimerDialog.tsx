@@ -75,7 +75,9 @@ function M3Slider({
     const frac = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(1, rect.width)));
     const raw = min + frac * (max - min);
     const snapped = Math.round(raw / step) * step;
-    onChange(Math.min(max, Math.max(min, snapped)));
+    const next = Math.min(max, Math.max(min, snapped));
+    if (Math.abs(next - clamped) < 1e-5) return;
+    onChange(next);
   };
 
   const tickCount = steps > 0 ? steps + 2 : 0;

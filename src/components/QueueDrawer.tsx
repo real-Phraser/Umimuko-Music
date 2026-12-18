@@ -22,10 +22,15 @@ import { AnimatePresence, motion } from "../motion/react";
 import { useLibraryStore } from "../store/useLibraryStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import type { Track } from "../types/ipc";
-import { ArtistNames } from "../utils/libraryIndex";
+import { ArtistNames, LibraryIndex } from "../utils/libraryIndex";
 import { useVirtualList } from "../utils/useVirtualList";
 import { Artwork } from "./Artwork";
 import { AutoHideListScrollbar } from "./AutoHideListScrollbar";
+import {
+  ContextMenu,
+  type ContextMenuAnchor,
+  type ContextMenuEntry,
+} from "./ContextMenu";
 import { Icon } from "./Icon";
 
 interface SortableQueueItemProps {
@@ -37,12 +42,10 @@ interface SortableQueueItemProps {
   isPlayed: boolean;
   selected: boolean;
   selecting: boolean;
-  menuOpen: boolean;
-  onToggleMenu: () => void;
-  onCloseMenu: () => void;
   onToggleSelect: (index: number) => void;
   onPlay: (trackId: string) => void;
   onMoveBy: (delta: number) => void;
+  onAddToPlaylist: () => void;
   onRemove: () => void;
   onOpenAlbum: () => void;
   onOpenArtist: (artist: string) => void;
@@ -57,12 +60,10 @@ function SortableQueueItem({
   isPlayed,
   selected,
   selecting,
-  menuOpen,
-  onToggleMenu,
-  onCloseMenu,
   onToggleSelect,
   onPlay,
   onMoveBy,
+  onAddToPlaylist,
   onRemove,
   onOpenAlbum,
   onOpenArtist,
@@ -76,8 +77,66 @@ function SortableQueueItem({
     isDragging,
   } = useSortable({ id });
 
-  const artists = ArtistNames.split(track.artist);
-  const openUpward = total > 4 && index >= total - 2;
+  const [menuAnchor, setMenuAnchor] = useState<ContextMenuAnchor | null>(null);
+  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
+  const artists = useMemo(() => ArtistNames.split(track.artist), [track.artist]);
+
+  const rowMenuEntries = useMemo<ContextMenuEntry[]>(() => {
+    const artistTargets = artists.length > 0 ? artists : ["Unknown artist"];
+    return [
+      {
+        id: "move-up",
+        label: "Move up",
+        icon: "up",
+        disabled: index <= 0,
+        onSelect: () => onMoveBy(-1),
+      },
+      {
+        id: "move-down",
+        label: "Move down",
+        icon: "down",
+        disabled: index >= total - 1,
+        onSelect: () => onMoveBy(1),
+      },
+      { type: "divider", id: "div-nav" },
+      {
+        id: "add-playlist",
+        label: "Add to playlist",
+        icon: "playlist_add",
+        onSelect: onAddToPlaylist,
+      },
+      {
+        id: "open-album",
+        label: `Go to album: ${track.album || "Unknown album"}`,
+        icon: "album",
+        onSelect: onOpenAlbum,
+      },
+      ...artistTargets.map<ContextMenuEntry>((artist) => ({
+        id: `open-artist:${artist}`,
+        label: `Go to artist: ${artist}`,
+        icon: "artist",
+        onSelect: () => onOpenArtist(artist),
+      })),
+      { type: "divider", id: "div-remove" },
+      {
+        id: "remove",
+        label: "Remove from queue",
+        icon: "remove",
+        danger: true,
+        onSelect: onRemove,
+      },
+    ];
+  }, [
+    artists,
+    index,
+    total,
+    onMoveBy,
+    onAddToPlaylist,
+    track.album,
+    onOpenAlbum,
+    onOpenArtist,
+    onRemove,
+  ]);
 
   const style = {
     transform: CSS.Transform.toString(transform),
@@ -174,101 +233,37 @@ function SortableQueueItem({
       )}
 
       {!selecting && (
-        <div className="relative shrink-0">
+        <div className="shrink-0">
           <button
+            ref={moreBtnRef}
             type="button"
-            onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
-              onToggleMenu();
+              if (menuAnchor) {
+                setMenuAnchor(null);
+              } else {
+                setMenuAnchor({
+                  kind: "rect",
+                  rect: e.currentTarget.getBoundingClientRect(),
+                  align: "right",
+                });
+              }
             }}
-            className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer"
+            className="m3-icon-btn w-9 h-9 rounded-full flex items-center justify-center cursor-pointer"
             style={{ color: "currentColor" }}
             aria-label="Queue actions"
+            title="Queue actions"
           >
-            <Icon name="more" size={20} />
+            <Icon name="more" size={20} className="relative z-10" />
           </button>
 
-          {menuOpen && (
-            <div
-              className={`absolute right-0 ${
-                openUpward ? "bottom-10" : "top-10"
-              } z-30 w-60 py-1.5 rounded-2xl shadow-2xl border`}
-              style={{
-                backgroundColor: "var(--surface-3)",
-                borderColor: "var(--outline-strong)",
-                color: "var(--text-primary)",
-              }}
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <button
-                type="button"
-                disabled={index <= 0}
-                onClick={() => {
-                  onCloseMenu();
-                  onMoveBy(-1);
-                }}
-                className="w-full px-3.5 py-2 text-left text-xs flex items-center gap-3 hover:bg-[var(--surface-variant)] disabled:opacity-40 cursor-pointer"
-              >
-                <Icon name="up" size={18} />
-                <span>Move up</span>
-              </button>
-              <button
-                type="button"
-                disabled={index >= total - 1}
-                onClick={() => {
-                  onCloseMenu();
-                  onMoveBy(1);
-                }}
-                className="w-full px-3.5 py-2 text-left text-xs flex items-center gap-3 hover:bg-[var(--surface-variant)] disabled:opacity-40 cursor-pointer"
-              >
-                <Icon name="down" size={18} />
-                <span>Move down</span>
-              </button>
-              <div className="my-1 border-t" style={{ borderColor: "var(--outline)" }} />
-              <button
-                type="button"
-                onClick={() => {
-                  onCloseMenu();
-                  onOpenAlbum();
-                }}
-                className="w-full px-3.5 py-2 text-left text-xs flex items-center gap-3 hover:bg-[var(--surface-variant)] cursor-pointer"
-              >
-                <Icon name="album" size={18} />
-                <span className="truncate">
-                  Go to album: {track.album || "Unknown album"}
-                </span>
-              </button>
-              {(artists.length > 0 ? artists : ["Unknown artist"]).map((artist) => (
-                <button
-                  key={artist}
-                  type="button"
-                  onClick={() => {
-                    onCloseMenu();
-                    onOpenArtist(artist);
-                  }}
-                  className="w-full px-3.5 py-2 text-left text-xs flex items-center gap-3 hover:bg-[var(--surface-variant)] cursor-pointer"
-                >
-                  <Icon name="artist" size={18} />
-                  <span className="truncate">Go to artist: {artist}</span>
-                </button>
-              ))}
-              <div className="my-1 border-t" style={{ borderColor: "var(--outline)" }} />
-              <button
-                type="button"
-                onClick={() => {
-                  onCloseMenu();
-                  onRemove();
-                }}
-                className="w-full px-3.5 py-2 text-left text-xs flex items-center gap-3 hover:bg-[var(--surface-variant)] cursor-pointer"
-                style={{ color: "var(--danger)" }}
-              >
-                <Icon name="remove" size={18} />
-                <span>Remove from queue</span>
-              </button>
-            </div>
-          )}
+          <ContextMenu
+            anchor={menuAnchor}
+            entries={rowMenuEntries}
+            onClose={() => setMenuAnchor(null)}
+            triggerRef={moreBtnRef}
+            ariaLabel={`Queue actions for ${track.title}`}
+          />
         </div>
       )}
     </div>
@@ -286,12 +281,14 @@ export function QueueDrawer() {
   const playTrack = usePlayerStore((s) => s.playTrack);
 
   const createPlaylist = useLibraryStore((s) => s.createPlaylist);
+  const openPlaylistPicker = useLibraryStore((s) => s.openPlaylistPicker);
   const drillInto = useLibraryStore((s) => s.drillInto);
   const setSearchQuery = useLibraryStore((s) => s.setSearchQuery);
 
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
-  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
-  const [rowMenuIndex, setRowMenuIndex] = useState<number | null>(null);
+  const [headerMenuAnchor, setHeaderMenuAnchor] =
+    useState<ContextMenuAnchor | null>(null);
+  const headerMoreBtnRef = useRef<HTMLButtonElement | null>(null);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [playlistName, setPlaylistName] = useState("");
   const [savingPlaylist, setSavingPlaylist] = useState(false);
@@ -342,11 +339,10 @@ export function QueueDrawer() {
     | { kind: "header"; id: string; label: string }
     | { kind: "row"; id: string; queueIdx: number; displayPos: number; track: Track };
 
-  const { virtualEntries, nowSectionVirtualIndex, rowVirtualIndexById, rowVirtualIndexByQueueIdx } =
+  const { virtualEntries, nowSectionVirtualIndex, rowVirtualIndexById } =
     useMemo(() => {
       const entries: VirtualQueueEntry[] = [];
       const byId = new Map<string, number>();
-      const byQueueIdx = new Map<number, number>();
       let nowIdx: number | null = null;
 
       if (total > 0) {
@@ -358,7 +354,6 @@ export function QueueDrawer() {
             if (!track) continue;
             const id = displayItemIds[pos];
             byId.set(id, entries.length);
-            byQueueIdx.set(qi, entries.length);
             entries.push({ kind: "row", id, queueIdx: qi, displayPos: pos, track });
           }
         }
@@ -371,7 +366,6 @@ export function QueueDrawer() {
           if (track) {
             const id = displayItemIds[displayCurrentPos];
             byId.set(id, entries.length);
-            byQueueIdx.set(qi, entries.length);
             entries.push({
               kind: "row",
               id,
@@ -391,7 +385,6 @@ export function QueueDrawer() {
             if (!track) continue;
             const id = displayItemIds[pos];
             byId.set(id, entries.length);
-            byQueueIdx.set(qi, entries.length);
             entries.push({ kind: "row", id, queueIdx: qi, displayPos: pos, track });
           }
         }
@@ -401,7 +394,6 @@ export function QueueDrawer() {
         virtualEntries: entries,
         nowSectionVirtualIndex: nowIdx,
         rowVirtualIndexById: byId,
-        rowVirtualIndexByQueueIdx: byQueueIdx,
       };
     }, [total, hasDisplayCurrent, displayCurrentPos, displayOrder, queue.items, displayItemIds]);
 
@@ -411,12 +403,8 @@ export function QueueDrawer() {
       const idx = rowVirtualIndexById.get(activeDragId);
       if (idx !== undefined) pins.push(idx);
     }
-    if (rowMenuIndex !== null) {
-      const idx = rowVirtualIndexByQueueIdx.get(rowMenuIndex);
-      if (idx !== undefined) pins.push(idx);
-    }
     return pins.length > 0 ? pins : undefined;
-  }, [activeDragId, rowMenuIndex, rowVirtualIndexById, rowVirtualIndexByQueueIdx]);
+  }, [activeDragId, rowVirtualIndexById]);
 
   const getQueueEntryHeight = useCallback(
     (idx: number) => (virtualEntries[idx]?.kind === "header" ? 32 : 58),
@@ -437,8 +425,7 @@ export function QueueDrawer() {
   useEffect(() => {
     if (!queueDrawerOpen) return;
     setSelectedIndices([]);
-    setHeaderMenuOpen(false);
-    setRowMenuIndex(null);
+    setHeaderMenuAnchor(null);
     setSaveModalOpen(false);
   }, [queueDrawerOpen]);
 
@@ -540,6 +527,30 @@ export function QueueDrawer() {
     </div>
   );
 
+  const headerMenuEntries = useMemo<ContextMenuEntry[]>(
+    () => [
+      {
+        id: "clear-played",
+        label: "Clear played",
+        icon: "remove",
+        disabled: !hasPlayedTracks,
+        onSelect: () => void handleClearPlayed(),
+      },
+      {
+        id: "save-playlist",
+        label: "Save as playlist",
+        icon: "playlist_add",
+        disabled: total === 0,
+        onSelect: () => {
+          setPlaylistName(`Queue (${new Date().toLocaleDateString()})`);
+          setSaveModalOpen(true);
+        },
+      },
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [hasPlayedTracks, total, displayOrder, displayCurrentPos]
+  );
+
   const renderRow = (track: Track, queueIdx: number, displayPos: number) => {
     const isCurrent = queueIdx === current;
     const isPlayed = hasDisplayCurrent && displayPos < displayCurrentPos;
@@ -555,11 +566,6 @@ export function QueueDrawer() {
         isPlayed={isPlayed}
         selected={selectedSet.has(queueIdx)}
         selecting={selecting}
-        menuOpen={rowMenuIndex === queueIdx}
-        onToggleMenu={() =>
-          setRowMenuIndex((prev) => (prev === queueIdx ? null : queueIdx))
-        }
-        onCloseMenu={() => setRowMenuIndex(null)}
         onToggleSelect={() => toggleSelect(queueIdx)}
         onPlay={(id) => void playTrack(id)}
         onMoveBy={(delta) => {
@@ -568,16 +574,21 @@ export function QueueDrawer() {
             void reorderQueue(queueIdx, displayOrder[targetDisplayPos]);
           }
         }}
+        onAddToPlaylist={() => openPlaylistPicker([track.id])}
         onRemove={() => void removeFromQueue([queueIdx])}
         onOpenAlbum={() => {
+          const matched = LibraryIndex.albums(
+            useLibraryStore.getState().tracks
+          ).find((a) => ArtistNames.key(a.title) === ArtistNames.key(track.album));
+          const albumId = matched ? matched.id : track.album || "Unknown album";
           setQueueDrawerOpen(false);
           setFullPlayerOpen(false);
           setSearchQuery("");
           drillInto({
             activeNav: "library",
             libraryTab: "albums",
-            selectedAlbumId: track.album,
-            selectedFilter: { kind: "album", value: track.album },
+            selectedAlbumId: albumId,
+            selectedFilter: { kind: "album", value: albumId },
           });
         }}
         onOpenArtist={(artist) => {
@@ -587,7 +598,10 @@ export function QueueDrawer() {
           drillInto({
             activeNav: "library",
             libraryTab: "artists",
-            selectedFilter: { kind: "artist", value: artist },
+            selectedFilter: {
+              kind: "artist",
+              value: ArtistNames.key(artist || "Unknown artist"),
+            },
           });
         }}
       />
@@ -607,9 +621,6 @@ export function QueueDrawer() {
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) {
               setQueueDrawerOpen(false);
-            } else {
-              setHeaderMenuOpen(false);
-              setRowMenuIndex(null);
             }
           }}
         >
@@ -694,57 +705,36 @@ export function QueueDrawer() {
               </p>
             </div>
 
-            <div className="relative">
+            <div>
               <button
+                ref={headerMoreBtnRef}
                 type="button"
-                onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setHeaderMenuOpen((v) => !v);
+                  if (headerMenuAnchor) {
+                    setHeaderMenuAnchor(null);
+                  } else {
+                    setHeaderMenuAnchor({
+                      kind: "rect",
+                      rect: e.currentTarget.getBoundingClientRect(),
+                      align: "right",
+                    });
+                  }
                 }}
-                className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-[var(--surface-variant)] cursor-pointer"
+                className="m3-icon-btn w-10 h-10 rounded-full flex items-center justify-center cursor-pointer"
                 title="Queue options"
                 aria-label="Queue options"
               >
-                <Icon name="more" size={24} />
+                <Icon name="more" size={24} className="relative z-10" />
               </button>
 
-              {headerMenuOpen && (
-                <div
-                  className="absolute right-0 top-11 z-30 w-48 py-1.5 rounded-2xl shadow-2xl border"
-                  style={{
-                    backgroundColor: "var(--surface-3)",
-                    borderColor: "var(--outline-strong)",
-                  }}
-                  onMouseDown={(e) => e.stopPropagation()}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <button
-                    type="button"
-                    disabled={!hasPlayedTracks}
-                    onClick={() => {
-                      setHeaderMenuOpen(false);
-                      void handleClearPlayed();
-                    }}
-                    className="w-full px-3.5 py-2 text-left text-xs hover:bg-[var(--surface-variant)] disabled:opacity-40 cursor-pointer"
-                  >
-                    Clear played
-                  </button>
-                  <button
-                    type="button"
-                    disabled={total === 0}
-                    onClick={() => {
-                      setHeaderMenuOpen(false);
-                      setPlaylistName(`Queue (${new Date().toLocaleDateString()})`);
-                      setSaveModalOpen(true);
-                    }}
-                    className="w-full px-3.5 py-2 text-left text-xs flex items-center gap-2.5 hover:bg-[var(--surface-variant)] disabled:opacity-40 cursor-pointer"
-                  >
-                    <Icon name="playlist_add" size={18} />
-                    <span>Save as playlist</span>
-                  </button>
-                </div>
-              )}
+              <ContextMenu
+                anchor={headerMenuAnchor}
+                entries={headerMenuEntries}
+                onClose={() => setHeaderMenuAnchor(null)}
+                triggerRef={headerMoreBtnRef}
+                ariaLabel="Queue options"
+              />
             </div>
 
             <button
@@ -785,8 +775,6 @@ export function QueueDrawer() {
                   {virtualQueue.virtualItems.map((vItem) => {
                     const entry = virtualEntries[vItem.index];
                     if (!entry) return null;
-                    const isRowMenuOpen =
-                      entry.kind === "row" && rowMenuIndex === entry.queueIdx;
                     return (
                       <div
                         key={entry.id}
@@ -795,7 +783,6 @@ export function QueueDrawer() {
                           top: vItem.top,
                           left: 0,
                           right: 0,
-                          zIndex: isRowMenuOpen ? 40 : 1,
                         }}
                       >
                         {entry.kind === "header"

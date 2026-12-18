@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant hover (&:hover);
 @import "./theme/tokens.css";
 
 @keyframes umimuko-skeleton-pulse {

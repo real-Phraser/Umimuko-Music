@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, resolveArtworkUrl } from "../../api/tauri";
 import { useLibraryStore } from "../../store/useLibraryStore";
+import { ArtistNames } from "../../utils/libraryIndex";
 import { Icon } from "../Icon";
 import { DialogShell } from "./DialogShell";
 
@@ -196,7 +197,7 @@ export function TagEditorDialog() {
           <div className="min-w-0 flex-1 space-y-2">
             <div className="text-sm font-semibold">Cover Artwork</div>
             <div className="text-xs truncate" style={{ color: "var(--text-secondary)" }}>
-              {displayTrack.artist} · {displayTrack.album}
+              {ArtistNames.format(displayTrack.artist, "Unknown artist")} · {displayTrack.album}
             </div>
             <button
               type="button"
