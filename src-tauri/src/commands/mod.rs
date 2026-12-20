@@ -88,6 +88,9 @@ pub enum AppError {
 
     #[error("No artwork found from iTunes, Deezer, or MusicBrainz")]
     CoverArtNotFound,
+
+    #[error("{0}")]
+    DriveUnlock(String),
 }
 
 impl AppError {
@@ -110,6 +113,7 @@ impl AppError {
             Self::Forbidden(_) => "forbidden",
             Self::AudioEngineUnavailable => "audio_engine_unavailable",
             Self::CoverArtNotFound => "cover_art_not_found",
+            Self::DriveUnlock(_) => "drive_unlock_failed",
         }
     }
 }

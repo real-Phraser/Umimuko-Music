@@ -13,10 +13,15 @@ function fileExt(path: string): string {
 
 export function DuplicatesDialog() {
   const activeDialog = useLibraryStore((s) => s.activeDialog);
+  const dialogReturnTarget = useLibraryStore((s) => s.dialogReturnTarget);
   const openDialog = useLibraryStore((s) => s.openDialog);
   const deleteTrack = useLibraryStore((s) => s.deleteTrack);
   const tracksCount = useLibraryStore((s) => s.tracks.length);
   const currentPlayingTrack = usePlayerStore((s) => s.playback.currentTrack);
+
+  const handleClose = () => {
+    openDialog(dialogReturnTarget);
+  };
 
   const [groups, setGroups] = useState<DuplicateGroup[]>([]);
   const [isScanning, setIsScanning] = useState(false);
@@ -85,7 +90,7 @@ export function DuplicatesDialog() {
         title="Duplicate Track Detection"
         subtitle="Multi-tier scan: SHA-256 binary hash, duration heuristics, and normalized metadata"
         maxWidth="max-w-[840px]"
-        onClose={() => openDialog(null)}
+        onClose={handleClose}
         headerRight={
           <button
             type="button"
@@ -262,7 +267,7 @@ export function DuplicatesDialog() {
             <div className="flex justify-end pt-2">
               <button
                 type="button"
-                onClick={() => openDialog(null)}
+                onClick={handleClose}
                 className="h-10 px-5 rounded-full text-sm font-medium cursor-pointer transition-opacity hover:opacity-90"
                 style={{
                   backgroundColor: "var(--accent-container)",

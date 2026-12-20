@@ -256,3 +256,13 @@ export interface PlaybackTickPayload {
   positionMs: number;
   durationMs: number;
 }
+
+export interface UnmountedSource {
+  folderPath: string;
+  device: string;
+  label: string | null;
+  uuid: string | null;
+  fstype: string | null;
+  encrypted: boolean;
+  expectedMountpoint: string | null;
+}

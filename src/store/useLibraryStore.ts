@@ -79,6 +79,15 @@ export type DialogType =
   | "duplicates"
   | "sleepTimer";
 
+export type SettingsTabId =
+  | "audio"
+  | "library"
+  | "lyrics"
+  | "appearance"
+  | "keybindings"
+  | "stats"
+  | "about";
+
 interface LibraryStore {
   tracks: Track[];
   playlists: Playlist[];
@@ -99,6 +108,8 @@ interface LibraryStore {
   sortDir: "asc" | "desc";
 
   activeDialog: DialogType;
+  dialogReturnTarget: DialogType;
+  settingsTab: SettingsTabId;
   tagEditorTrack: Track | null;
   playlistPickerTrackIds: string[] | null;
 
@@ -128,7 +139,8 @@ interface LibraryStore {
   goBack: () => boolean;
   setSearchQuery: (query: string) => void;
   setSort: (field: SortField) => void;
-  openDialog: (dialog: DialogType) => void;
+  openDialog: (dialog: DialogType, returnTo?: DialogType) => void;
+  setSettingsTab: (tab: SettingsTabId) => void;
   openTagEditor: (track: Track | null) => void;
   openPlaylistPicker: (trackIds: string[] | null) => void;
 }
@@ -153,6 +165,8 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   sortDir: "desc",
 
   activeDialog: null,
+  dialogReturnTarget: null,
+  settingsTab: "audio",
   tagEditorTrack: null,
   playlistPickerTrackIds: null,
 
@@ -390,7 +404,12 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       sortBy: field,
       sortDir: s.sortBy === field && s.sortDir === "asc" ? "desc" : "asc",
     })),
-  openDialog: (activeDialog) => set({ activeDialog }),
+  openDialog: (activeDialog, returnTo = null) =>
+    set({
+      activeDialog,
+      dialogReturnTarget: returnTo,
+    }),
+  setSettingsTab: (settingsTab) => set({ settingsTab }),
   openTagEditor: (tagEditorTrack) => set({ tagEditorTrack }),
   openPlaylistPicker: (playlistPickerTrackIds) => set({ playlistPickerTrackIds }),
 }));

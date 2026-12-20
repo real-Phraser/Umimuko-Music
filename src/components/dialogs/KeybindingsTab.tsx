@@ -246,7 +246,7 @@ export function KeybindingsTab() {
                               title="Reset shortcut"
                               aria-label={`Reset ${title}`}
                             >
-                              <Icon name="restore" size={16} />
+                              <Icon name="refresh" size={16} />
                             </button>
                           </>
                         )}

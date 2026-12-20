@@ -204,6 +204,8 @@ describe("Zustand stores and tick render isolation", () => {
       sortBy: "addedAt",
       sortDir: "desc",
       activeDialog: null,
+      dialogReturnTarget: null,
+      settingsTab: "audio",
     });
   });
 
@@ -500,5 +502,27 @@ describe("Zustand stores and tick render isolation", () => {
     await togglePromise;
     expect(usePlayerStore.getState().playback.status).toBe("paused");
     unlisten();
+  });
+
+  it("remembers Settings Library & Folders tab when closing Duplicates opened from Settings", () => {
+    const lib = useLibraryStore.getState();
+    lib.openDialog("settings");
+    lib.setSettingsTab("library");
+    lib.openDialog("duplicates", "settings");
+
+    expect(useLibraryStore.getState().activeDialog).toBe("duplicates");
+    expect(useLibraryStore.getState().dialogReturnTarget).toBe("settings");
+    expect(useLibraryStore.getState().settingsTab).toBe("library");
+
+    // Closing Duplicates returns to Settings with Library & Folders tab preserved
+    useLibraryStore.getState().openDialog(useLibraryStore.getState().dialogReturnTarget);
+    expect(useLibraryStore.getState().activeDialog).toBe("settings");
+    expect(useLibraryStore.getState().dialogReturnTarget).toBeNull();
+    expect(useLibraryStore.getState().settingsTab).toBe("library");
+
+    // Opening Duplicates directly from Library closes to null
+    useLibraryStore.getState().openDialog("duplicates");
+    useLibraryStore.getState().openDialog(useLibraryStore.getState().dialogReturnTarget);
+    expect(useLibraryStore.getState().activeDialog).toBeNull();
   });
 });

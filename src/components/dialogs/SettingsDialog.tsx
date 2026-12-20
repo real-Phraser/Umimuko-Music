@@ -5,7 +5,7 @@ import { api, isTauriRuntime } from "../../api/tauri";
 import appIconUrl from "../../assets/branding/app-icon.png";
 import githubIconUrl from "../../assets/branding/github.png";
 import { SPRING_DIALOG, SPRING_PILL } from "../../motion/presets";
-import { useLibraryStore } from "../../store/useLibraryStore";
+import { useLibraryStore, type SettingsTabId } from "../../store/useLibraryStore";
 import { usePlayerStore } from "../../store/usePlayerStore";
 import { useSettingsStore } from "../../store/useSettingsStore";
 import {
@@ -20,15 +20,6 @@ import { getAgentationEnabled, setAgentationEnabled } from "../DevAgentation";
 import { getStartupIntroEnabled, setStartupIntroEnabled } from "../StartupIntro";
 import { getShowRomanizedPref, setShowRomanizedPref } from "../lyrics/SpicyLyricsView";
 import { KeybindingsTab } from "./KeybindingsTab";
-
-type SettingsTabId =
-  | "audio"
-  | "library"
-  | "lyrics"
-  | "appearance"
-  | "keybindings"
-  | "stats"
-  | "about";
 
 const SETTINGS_TABS: Array<{ id: SettingsTabId; title: string; icon: IconName }> = [
   { id: "audio", title: "Audio Engine", icon: "levels" },
@@ -173,6 +164,8 @@ function TintedMaskIcon({
 export function SettingsDialog() {
   const activeDialog = useLibraryStore((s) => s.activeDialog);
   const openDialog = useLibraryStore((s) => s.openDialog);
+  const activeTab = useLibraryStore((s) => s.settingsTab);
+  const setActiveTab = useLibraryStore((s) => s.setSettingsTab);
   const scanFolders = useLibraryStore((s) => s.scanFolders);
   const tracksCount = useLibraryStore((s) => s.tracks.length);
   const currentTrackId = usePlayerStore((s) => s.playback.currentTrackId);
@@ -191,7 +184,6 @@ export function SettingsDialog() {
   const lyricsSource = useSettingsStore((s) => s.lyricsSource);
   const setLyricsSource = useSettingsStore((s) => s.setLyricsSource);
 
-  const [activeTab, setActiveTab] = useState<SettingsTabId>("audio");
   const [folderInput, setFolderInput] = useState("");
   const [apiKeyInput, setApiKeyInput] = useState(settings.spicyLyricsApiKey);
   const [showApiKey, setShowApiKey] = useState(false);
@@ -527,7 +519,7 @@ export function SettingsDialog() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => openDialog("duplicates")}
+                    onClick={() => openDialog("duplicates", "settings")}
                     className="px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-2 cursor-pointer shrink-0"
                     style={{
                       backgroundColor: "var(--accent-container)",

@@ -614,16 +614,27 @@ fn run_cpal_host(shared: Arc<SharedAudioState>, fmt_tx: mpsc::Sender<HostInitRes
     shared.stream_alive.store(false, Ordering::Release);
 }
 
-fn request_flush(shared: &SharedAudioState, slot: usize) {
+fn is_flush_pending(shared: &SharedAudioState, slot: usize) -> bool {
+    let slot = slot.min(1);
+    shared.flush_req[slot].load(Ordering::Acquire) != shared.flush_ack[slot].load(Ordering::Acquire)
+}
+
+fn request_flush(shared: &SharedAudioState, slot: usize) -> u64 {
     let slot = slot.min(1);
     let target = shared.flush_req[slot].fetch_add(1, Ordering::AcqRel) + 1;
-    let deadline = Instant::now() + Duration::from_millis(30);
-    while shared.flush_ack[slot].load(Ordering::Acquire) != target {
-        if !shared.stream_alive.load(Ordering::Acquire) || Instant::now() >= deadline {
+    let deadline = Instant::now() + Duration::from_millis(150);
+    while shared.flush_ack[slot].load(Ordering::Acquire) < target {
+        if !shared.stream_alive.load(Ordering::Acquire) {
+            shared.played_frames[slot].store(0, Ordering::Relaxed);
+            shared.flush_ack[slot].store(target, Ordering::Release);
+            break;
+        }
+        if Instant::now() >= deadline {
             break;
         }
         thread::sleep(Duration::from_millis(1));
     }
+    target
 }
 
 struct ActiveStream {
@@ -634,6 +645,7 @@ struct ActiveStream {
     media_pos_ms: f64,
     slot_frame_offset: u64,
     last_seen_played_frames: u64,
+    min_flush_ack: u64,
     raw_in_buf: Vec<f32>,
     resampler: Option<SincFixedIn<f32>>,
     resampler_in_planar: Vec<Vec<f32>>,
@@ -698,6 +710,7 @@ impl ActiveStream {
             media_pos_ms: 0.0,
             slot_frame_offset: 0,
             last_seen_played_frames: 0,
+            min_flush_ack: 0,
             raw_in_buf: Vec::new(),
             resampler,
             resampler_in_planar,
@@ -713,10 +726,11 @@ impl ActiveStream {
         self.eof_reached && self.raw_in_buf.is_empty() && self.pending_out.is_empty()
     }
 
-    fn reset_dsp_for_seek(&mut self, actual_ms: u64) {
+    fn reset_dsp_for_seek(&mut self, actual_ms: u64, min_flush_ack: u64) {
         self.media_pos_ms = actual_ms as f64;
         self.slot_frame_offset = 0;
         self.last_seen_played_frames = 0;
+        self.min_flush_ack = min_flush_ack;
         self.raw_in_buf.clear();
         self.pending_out.clear();
         if let Some(r) = self.resampler.as_mut() {
@@ -899,8 +913,23 @@ impl ActiveStream {
         device_sr: u32,
         playback_rate: f32,
     ) -> (u64, u64) {
-        let total_played = shared.played_frames[slot.min(1)].load(Ordering::Relaxed);
+        let slot = slot.min(1);
+        let req = shared.flush_req[slot].load(Ordering::Acquire);
+        let ack = shared.flush_ack[slot].load(Ordering::Acquire);
+        if req != ack || ack < self.min_flush_ack {
+            let pos = if self.duration_ms > 0 {
+                (self.media_pos_ms.round() as u64).min(self.duration_ms)
+            } else {
+                self.media_pos_ms.round() as u64
+            };
+            return (pos, self.duration_ms);
+        }
+
+        let total_played = shared.played_frames[slot].load(Ordering::Relaxed);
         let rel_frames = total_played.saturating_sub(self.slot_frame_offset);
+        if rel_frames < self.last_seen_played_frames {
+            self.last_seen_played_frames = rel_frames;
+        }
         let delta_frames = rel_frames.saturating_sub(self.last_seen_played_frames);
         self.last_seen_played_frames = rel_frames;
 
@@ -1179,9 +1208,9 @@ fn run_decoder_worker(
                     if let Some(stream) = primary.as_mut() {
                         match stream.decoder.seek_ms(ms) {
                             Ok(actual_ms) => {
-                                request_flush(&shared, active_slot);
+                                let flush_target = request_flush(&shared, active_slot);
                                 pushed_frames[active_slot] = 0;
-                                stream.reset_dsp_for_seek(actual_ms);
+                                stream.reset_dsp_for_seek(actual_ms, flush_target);
                                 let dur = stream.duration_ms;
                                 emit_state(
                                     status,
@@ -1250,9 +1279,9 @@ fn run_decoder_worker(
                         pushed_frames[1 - active_slot] = 0;
                         if let Some(stream) = primary.as_mut() {
                             if let Ok(actual_ms) = stream.decoder.seek_ms(0) {
-                                request_flush(&shared, active_slot);
+                                let flush_target = request_flush(&shared, active_slot);
                                 pushed_frames[active_slot] = 0;
-                                stream.reset_dsp_for_seek(actual_ms);
+                                stream.reset_dsp_for_seek(actual_ms, flush_target);
                             }
                         }
                     } else if let Some(track) = queue.advance_prev().cloned() {
@@ -1697,9 +1726,11 @@ fn run_decoder_worker(
         if status == PlaybackStatus::Playing {
             let sec_slot = 1 - active_slot;
             let mut primary_finished = false;
+            let active_flush_pending =
+                shared.stream_alive.load(Ordering::Acquire) && is_flush_pending(&shared, active_slot);
 
             if let Some(p) = primary.as_mut() {
-                if !p.is_fully_drained() {
+                if !active_flush_pending && !p.is_fully_drained() {
                     pushed_frames[active_slot] +=
                         p.fill_producer(&mut prods[active_slot], device_ch, playback_rate) as u64;
                 }
@@ -1708,7 +1739,7 @@ fn run_decoder_worker(
                     p.update_position_ms(&shared, active_slot, device_sr, playback_rate);
 
                 // Trigger crossfade only when all CrossfadeMath.kt guards pass.
-                if secondary.is_none() && gapless_next.is_none() {
+                if !active_flush_pending && secondary.is_none() && gapless_next.is_none() {
                     let xfade_ms = (crossfade_secs * 1000.0) as u64;
                     let next_idx_opt = queue.peek_next_auto();
                     if let Some(eff_ms) = CrossfadeMath::should_trigger(
@@ -1751,7 +1782,11 @@ fn run_decoder_worker(
 
                 // True gapless lookahead: if primary fully drained and no crossfade is active,
                 // pre-open next track and append directly into active slot without flushing.
-                if p.is_fully_drained() && secondary.is_none() && gapless_next.is_none() {
+                if !active_flush_pending
+                    && p.is_fully_drained()
+                    && secondary.is_none()
+                    && gapless_next.is_none()
+                {
                     if let Some(next_track) = queue
                         .peek_next_auto()
                         .and_then(|idx| queue.tracks().get(idx))
@@ -1766,6 +1801,8 @@ fn run_decoder_worker(
                         ) {
                             gapless_boundary_frames = Some(pushed_frames[active_slot]);
                             next_stream.slot_frame_offset = pushed_frames[active_slot];
+                            next_stream.min_flush_ack =
+                                shared.flush_ack[active_slot].load(Ordering::Acquire);
                             pushed_frames[active_slot] += next_stream.fill_producer(
                                 &mut prods[active_slot],
                                 device_ch,
@@ -1780,43 +1817,50 @@ fn run_decoder_worker(
                     pushed_frames[sec_slot] +=
                         sec.fill_producer(&mut prods[sec_slot], device_ch, playback_rate) as u64;
                 }
-                if let Some(g) = gapless_next.as_mut() {
-                    pushed_frames[active_slot] +=
-                        g.fill_producer(&mut prods[active_slot], device_ch, playback_rate) as u64;
+                if !active_flush_pending {
+                    if let Some(g) = gapless_next.as_mut() {
+                        pushed_frames[active_slot] +=
+                            g.fill_producer(&mut prods[active_slot], device_ch, playback_rate)
+                                as u64;
+                    }
                 }
 
-                if let Some(boundary) = gapless_boundary_frames {
-                    let played_in_slot = shared.played_frames[active_slot].load(Ordering::Relaxed);
-                    if played_in_slot >= boundary {
-                        if let Some(g) = gapless_next.take() {
-                            gapless_boundary_frames = None;
-                            let _ = queue.advance_next(false);
-                            primary = Some(g);
-                            emit_queue(&queue);
-                            let (pos, dur) = current_pos_dur(
-                                &mut primary,
-                                &shared,
-                                active_slot,
-                                device_sr,
-                                playback_rate,
-                            );
-                            emit_state(
-                                status,
-                                &queue,
-                                pos,
-                                dur,
-                                volume,
-                                muted,
-                                playback_rate,
-                                crossfade_secs,
-                                crossfade_curve,
-                            );
+                if !active_flush_pending {
+                    if let Some(boundary) = gapless_boundary_frames {
+                        let played_in_slot =
+                            shared.played_frames[active_slot].load(Ordering::Relaxed);
+                        if played_in_slot >= boundary {
+                            if let Some(g) = gapless_next.take() {
+                                gapless_boundary_frames = None;
+                                let _ = queue.advance_next(false);
+                                primary = Some(g);
+                                emit_queue(&queue);
+                                let (pos, dur) = current_pos_dur(
+                                    &mut primary,
+                                    &shared,
+                                    active_slot,
+                                    device_sr,
+                                    playback_rate,
+                                );
+                                emit_state(
+                                    status,
+                                    &queue,
+                                    pos,
+                                    dur,
+                                    volume,
+                                    muted,
+                                    playback_rate,
+                                    crossfade_secs,
+                                    crossfade_curve,
+                                );
+                            }
                         }
+                    } else {
+                        let played_in_slot =
+                            shared.played_frames[active_slot].load(Ordering::Relaxed);
+                        primary_finished =
+                            p.is_fully_drained() && played_in_slot >= pushed_frames[active_slot];
                     }
-                } else {
-                    let played_in_slot = shared.played_frames[active_slot].load(Ordering::Relaxed);
-                    primary_finished =
-                        p.is_fully_drained() && played_in_slot >= pushed_frames[active_slot];
                 }
             }
 
@@ -1884,7 +1928,14 @@ fn run_decoder_worker(
                 } else {
                     status = PlaybackStatus::Stopped;
                     shared.playing.store(false, Ordering::Release);
+                    shared.crossfade_active.store(false, Ordering::Release);
+                    request_flush(&shared, 0);
+                    request_flush(&shared, 1);
+                    pushed_frames = [0, 0];
                     primary = None;
+                    secondary = None;
+                    gapless_next = None;
+                    gapless_boundary_frames = None;
                     emit_state(
                         status,
                         &queue,
@@ -1941,13 +1992,13 @@ fn load_track_as_primary(
     *secondary = None;
     *gapless_next = None;
     *gapless_boundary_frames = None;
-    request_flush(shared, 0);
-    request_flush(shared, 1);
+    let flush_targets = [request_flush(shared, 0), request_flush(shared, 1)];
     *pushed_frames = [0, 0];
-    let _ = active_slot;
+    let active_flush_target = flush_targets[active_slot.min(1)];
 
     match ActiveStream::open(track, device_sr, device_ch, eq_config, playback_rate) {
-        Ok(stream) => {
+        Ok(mut stream) => {
+            stream.min_flush_ack = active_flush_target;
             *primary = Some(stream);
             *status = if autoplay {
                 PlaybackStatus::Playing
@@ -2205,6 +2256,52 @@ mod tests {
             "expected low-latency lookahead <= 100ms (4800 frames), got {occupied_frames}"
         );
         assert!(occupied_frames >= 2000);
+
+        let _ = std::fs::remove_file(&wav_path);
+    }
+
+    #[test]
+    fn test_update_position_ignores_stale_played_frames_until_flush_ack() {
+        let wav_path = std::env::temp_dir().join(format!(
+            "umimuko_stale_flush_{}.wav",
+            std::process::id()
+        ));
+        write_test_wav(&wav_path, 48000, 2, 1000);
+
+        let track = TrackRef {
+            id: "test-stale-flush-1".to_string(),
+            path: wav_path.to_string_lossy().to_string(),
+            title: "Stale Flush Test".to_string(),
+            artist: "Umimuko".to_string(),
+            album: "Tests".to_string(),
+            duration_ms: 1000,
+            artwork_path: None,
+        };
+
+        let shared = SharedAudioState::new();
+        // Simulate previous finished track leaving stale played_frames before callback flushes.
+        shared.played_frames[0].store(480_000, Ordering::Relaxed);
+        shared.flush_req[0].store(1, Ordering::Release);
+        shared.flush_ack[0].store(0, Ordering::Release);
+
+        let mut stream = ActiveStream::open(&track, 48000, 2, &EqConfig::default(), 1.0)
+            .expect("open 48k wav");
+        stream.min_flush_ack = 1;
+
+        // Before flush_ack catches up, position must stay at 0 (never jump to duration_ms).
+        let (pos_pending, dur_pending) = stream.update_position_ms(&shared, 0, 48000, 1.0);
+        assert_eq!(pos_pending, 0);
+        assert!(dur_pending >= 900);
+
+        // Once callback flushes and acknowledges generation 1, frames count normally from 0.
+        shared.played_frames[0].store(0, Ordering::Relaxed);
+        shared.flush_ack[0].store(1, Ordering::Release);
+        let (pos_after_flush, _) = stream.update_position_ms(&shared, 0, 48000, 1.0);
+        assert_eq!(pos_after_flush, 0);
+
+        shared.played_frames[0].store(24_000, Ordering::Relaxed); // 500ms @ 48kHz
+        let (pos_mid, _) = stream.update_position_ms(&shared, 0, 48000, 1.0);
+        assert_eq!(pos_mid, 500);
 
         let _ = std::fs::remove_file(&wav_path);
     }

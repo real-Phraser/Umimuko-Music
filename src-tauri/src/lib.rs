@@ -203,6 +203,18 @@ pub fn run() {
             let cache_root = crate::library::db::app_cache_dir()
                 .unwrap_or_else(|_| data_dir.join("cache"));
             let _ = std::fs::create_dir_all(&cache_root);
+
+            // On Linux/macOS, Tauri's default asset scope glob ("**") sets
+            // require_literal_leading_dot = true, which blocks dot-directories like
+            // ~/.cache and ~/.local. Explicitly allow cache_root and data_dir so
+            // cached album covers always load without exposing unrelated dotfiles.
+            let asset_scope = app.asset_protocol_scope();
+            if let Err(err) = asset_scope.allow_directory(&cache_root, true) {
+                tracing::warn!("Failed allowing cache_root on asset protocol scope: {err}");
+            }
+            if let Err(err) = asset_scope.allow_directory(&data_dir, true) {
+                tracing::warn!("Failed allowing data_dir on asset protocol scope: {err}");
+            }
             let legacy_covers = data_dir.join("cache").join("covers-v1");
             let target_covers = cache_root.join("covers-v1");
             if legacy_covers != target_covers
@@ -990,6 +1002,8 @@ pub fn run() {
             commands::scan_folders,
             commands::add_folder,
             commands::remove_folder,
+            commands::get_unmounted_sources,
+            commands::unlock_and_mount_source,
             commands::toggle_like_track,
             commands::get_track_tags,
             commands::fetch_cover_art,

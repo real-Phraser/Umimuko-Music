@@ -22,6 +22,7 @@ import type {
   TagUpdateInput,
   Track,
   TrackTags,
+  UnmountedSource,
 } from "../types/ipc";
 
 export function isTauriRuntime(): boolean {
@@ -532,6 +533,22 @@ export const api = {
         folders: mockSettings.folders.filter((f) => f !== path),
       };
       return mockSettings.folders;
+    }),
+
+  getUnmountedSources: () =>
+    callIpc<UnmountedSource[]>("get_unmounted_sources", undefined, () => []),
+
+  unlockAndMountSource: (
+    device: string,
+    password: string,
+    folderPath: string,
+    useSystemPrompt = false
+  ) =>
+    callIpc<string>("unlock_and_mount_source", {
+      device,
+      password,
+      folderPath,
+      useSystemPrompt,
     }),
 
   toggleLikeTrack: (trackId: string, liked: boolean) =>

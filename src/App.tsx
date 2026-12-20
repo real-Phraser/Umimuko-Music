@@ -4,7 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { MotionConfig, motion } from "./motion/react";
 import { useEffect, useMemo, useState } from "react";
 import appIconUrl from "./assets/branding/app-icon.png";
-import { getWindowLabel, isTauriRuntime } from "./api/tauri";
+import { getWindowLabel, isTauriRuntime, api } from "./api/tauri";
 import { DevAgentation, isAgentationElement } from "./components/DevAgentation";
 import { FullPlayer } from "./components/FullPlayer";
 import { HomeScreen } from "./components/HomeScreen";
@@ -21,6 +21,7 @@ import { SettingsDialog } from "./components/dialogs/SettingsDialog";
 import { SleepTimerDialog } from "./components/dialogs/SleepTimerDialog";
 import { StatsDialog } from "./components/dialogs/StatsDialog";
 import { TagEditorDialog } from "./components/dialogs/TagEditorDialog";
+import { UnlockDriveDialog } from "./components/dialogs/UnlockDriveDialog";
 import { useLibraryStore } from "./store/useLibraryStore";
 import { usePlayerStore } from "./store/usePlayerStore";
 import {
@@ -32,7 +33,7 @@ import {
 import { SPRING_PILL } from "./motion/presets";
 import { installGlobalRipple } from "./motion/ripple";
 import { ThemeProvider } from "./theme/ThemeProvider";
-import type { ShortcutAction } from "./types/ipc";
+import type { ShortcutAction, UnmountedSource } from "./types/ipc";
 import { introState } from "./utils/introState";
 import { MiniPlayer } from "./windows/MiniPlayer";
 
@@ -71,6 +72,23 @@ function MainWindow() {
     introState.setActive(enabled);
     return enabled;
   });
+  const [unmountedSources, setUnmountedSources] = useState<UnmountedSource[]>([]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let cancelled = false;
+    void api
+      .getUnmountedSources()
+      .then((list) => {
+        if (!cancelled && list.length > 0) {
+          setUnmountedSources(list);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     introState.setActive(showIntro);
@@ -435,6 +453,12 @@ function MainWindow() {
         <StatsDialog />
         <SleepTimerDialog />
         <SettingsDialog />
+        <UnlockDriveDialog
+          sources={unmountedSources}
+          onSourcesChange={setUnmountedSources}
+          onUnlocked={() => void scanFolders()}
+          onClose={() => setUnmountedSources([])}
+        />
 
         {showIntro && <StartupIntro onFinished={() => setShowIntro(false)} />}
         <DevAgentation />
@@ -449,6 +473,28 @@ export function App() {
 
   useEffect(() => {
     return installGlobalRipple();
+  }, []);
+
+  // Suppress WebKitGTK / browser default context menu (Back, Forward, Stop, Reload)
+  // on non-editable elements that don't handle their own context menu.
+  useEffect(() => {
+    const onContextMenu = (e: MouseEvent) => {
+      const path = typeof e.composedPath === "function" ? e.composedPath() : [e.target];
+      const allowNative = path.some((node) => {
+        if (isAgentationElement(node)) return true;
+        if (!(node instanceof HTMLElement)) return false;
+        return (
+          node.tagName === "INPUT" ||
+          node.tagName === "TEXTAREA" ||
+          node.isContentEditable
+        );
+      });
+      if (!allowNative) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener("contextmenu", onContextMenu);
+    return () => window.removeEventListener("contextmenu", onContextMenu);
   }, []);
 
   useEffect(() => {

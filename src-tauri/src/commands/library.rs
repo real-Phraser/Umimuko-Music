@@ -358,14 +358,75 @@ pub async fn scan_folders(
 pub fn add_folder(state: State<'_, AppState>, path: String) -> AppResult<Vec<String>> {
     let canonical = sanitize_dir_path(&path)?;
     let clean_path = canonical.to_string_lossy().to_string();
+    let drive_hint = crate::os::drives::probe_drive_hint(&clean_path);
     let db = lock_unpoisoned(&state.db);
     db.add_folder(&clean_path, unix_now_secs())?;
     let mut settings = load_app_settings(&db);
     if !settings.folders.contains(&clean_path) {
-        settings.folders.push(clean_path);
+        settings.folders.push(clean_path.clone());
     }
     let _ = save_app_settings_to_db(&db, &settings);
+    if let Some(hint) = drive_hint {
+        let mut hints = load_folder_drive_hints(&db);
+        hints.insert(clean_path, hint);
+        save_folder_drive_hints(&db, &hints);
+    }
     Ok(settings.folders)
+}
+
+fn load_folder_drive_hints(db: &Database) -> HashMap<String, crate::os::DriveHint> {
+    db.get_setting(crate::os::drives::SETTINGS_KEY_FOLDER_DRIVES)
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_folder_drive_hints(db: &Database, hints: &HashMap<String, crate::os::DriveHint>) {
+    if let Ok(json) = serde_json::to_string(hints) {
+        let _ = db.set_setting(crate::os::drives::SETTINGS_KEY_FOLDER_DRIVES, &json);
+    }
+}
+
+#[tauri::command]
+pub async fn get_unmounted_sources(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::os::UnmountedSourceDto>> {
+    let (folders, hints) = {
+        let db = lock_unpoisoned(&state.db);
+        let list = db
+            .list_folders()?
+            .into_iter()
+            .map(|r| r.path)
+            .collect::<Vec<_>>();
+        let hints = load_folder_drive_hints(&db);
+        (list, hints)
+    };
+    tokio::task::spawn_blocking(move || crate::os::drives::detect_unmounted_sources(&folders, &hints))
+        .await
+        .map_err(|source| AppError::TaskJoin {
+            context: "Unmounted source check failed",
+            source,
+        })
+}
+
+#[tauri::command]
+pub async fn unlock_and_mount_source(
+    device: String,
+    password: String,
+    folder_path: String,
+    use_system_prompt: Option<bool>,
+) -> AppResult<String> {
+    let use_polkit = use_system_prompt.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        crate::os::drives::unlock_and_mount(&device, &password, &folder_path, use_polkit)
+    })
+    .await
+    .map_err(|source| AppError::TaskJoin {
+        context: "Drive unlock task failed",
+        source,
+    })?
+    .map_err(AppError::DriveUnlock)
 }
 
 #[tauri::command]
@@ -380,6 +441,11 @@ pub fn remove_folder(
         let mut settings = load_app_settings(&db);
         settings.folders.retain(|f| f != &path);
         let _ = save_app_settings_to_db(&db, &settings);
+
+        let mut hints = load_folder_drive_hints(&db);
+        if hints.remove(&path).is_some() {
+            save_folder_drive_hints(&db, &hints);
+        }
 
         let deleted = db.delete_tracks_under_folder(&path, &settings.folders)?;
 
