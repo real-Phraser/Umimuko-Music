@@ -172,6 +172,14 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
 
   init: async () => {
     set({ loading: true });
+    // Subscribe before loading initial tracks so background watcher updates cannot be missed.
+    const unlistenProgress = await api.onLibraryProgress((scanProgress) => {
+      set({ scanProgress });
+      if (!scanProgress.scanning) {
+        void get().refreshLibrary();
+      }
+    });
+
     try {
       const [tracks, playlists, pinnedTrackIds, homePins] = await Promise.all([
         api.getTracks(),
@@ -183,13 +191,6 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     } catch {
       set({ loading: false });
     }
-
-    const unlistenProgress = await api.onLibraryProgress((scanProgress) => {
-      set({ scanProgress });
-      if (!scanProgress.scanning) {
-        void get().refreshLibrary();
-      }
-    });
 
     return () => {
       unlistenProgress();

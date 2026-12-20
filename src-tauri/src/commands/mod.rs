@@ -20,6 +20,7 @@ use crate::os::media_session::MediaSession;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
@@ -193,6 +194,7 @@ pub struct AppState {
     pub cache_root: PathBuf,
     pub sleep_timer: Arc<Mutex<SleepTimerRuntime>>,
     pub queue_cache: Arc<Mutex<QueueCache>>,
+    pub scan_in_progress: Arc<AtomicBool>,
 }
 
 impl AppState {

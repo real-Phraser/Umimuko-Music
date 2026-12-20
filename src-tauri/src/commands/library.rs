@@ -12,6 +12,7 @@ use crate::library::migration::resolve_pending_migration_fks;
 use crate::library::scanner::{
     is_supported_audio_file, scan_folders_with_batches, SCAN_DB_BATCH_SIZE,
 };
+use crate::library::watcher::ScanFlagGuard;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -271,6 +272,19 @@ pub async fn scan_folders(
     state: State<'_, AppState>,
     folders: Option<Vec<String>>,
 ) -> AppResult<Vec<TrackDto>> {
+    // Wait briefly if a background watcher scan is already finishing.
+    let mut scan_guard = ScanFlagGuard::try_acquire(&state.scan_in_progress);
+    if scan_guard.is_none() {
+        for _ in 0..40 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            scan_guard = ScanFlagGuard::try_acquire(&state.scan_in_progress);
+            if scan_guard.is_some() {
+                break;
+            }
+        }
+    }
+    let _scan_guard = scan_guard;
+
     let (folder_paths, existing_signatures) = {
         let db = lock_unpoisoned(&state.db);
         let resolved: Vec<PathBuf> = match folders {

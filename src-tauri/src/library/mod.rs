@@ -5,6 +5,7 @@ pub mod duplicates;
 pub mod metadata;
 pub mod migration;
 pub mod scanner;
+pub mod watcher;
 
 pub use artwork::{extract_dominant_accent_color, save_cover_to_cache};
 pub use cover_art::{save_as_folder_cover, CoverArtDownloader, DownloadedCover};

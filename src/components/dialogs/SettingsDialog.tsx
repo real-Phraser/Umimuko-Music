@@ -167,6 +167,7 @@ export function SettingsDialog() {
   const activeTab = useLibraryStore((s) => s.settingsTab);
   const setActiveTab = useLibraryStore((s) => s.setSettingsTab);
   const scanFolders = useLibraryStore((s) => s.scanFolders);
+  const scanProgress = useLibraryStore((s) => s.scanProgress);
   const tracksCount = useLibraryStore((s) => s.tracks.length);
   const currentTrackId = usePlayerStore((s) => s.playback.currentTrackId);
   const refreshLyrics = usePlayerStore((s) => s.refreshLyrics);
@@ -533,18 +534,37 @@ export function SettingsDialog() {
 
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <span className="text-base font-bold">Monitored Music Folders</span>
-                  <button
-                    type="button"
-                    onClick={() => void handleBrowseFolder()}
-                    className="px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                    style={{
-                      backgroundColor: "var(--accent)",
-                      color: "var(--on-accent)",
-                    }}
-                  >
-                    <Icon name="add" size={18} />
-                    <span>Add Folder</span>
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={scanProgress.scanning}
+                      onClick={() => void scanFolders()}
+                      className="px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-45 hover:bg-[var(--surface-variant)]"
+                      style={{
+                        border: "1px solid var(--outline-strong)",
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      <Icon
+                        name="refresh"
+                        size={16}
+                        className={scanProgress.scanning ? "animate-spin" : ""}
+                      />
+                      <span>{scanProgress.scanning ? "Scanning..." : "Rescan"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleBrowseFolder()}
+                      className="px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                      style={{
+                        backgroundColor: "var(--accent)",
+                        color: "var(--on-accent)",
+                      }}
+                    >
+                      <Icon name="add" size={18} />
+                      <span>Add Folder</span>
+                    </button>
+                  </div>
                 </div>
 
                 {!isTauriRuntime() && (

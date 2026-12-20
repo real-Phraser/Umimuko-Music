@@ -17,6 +17,7 @@ use crate::library::migration::migrate_legacy_v0261;
 use crate::lyrics::service::SpicyLyricsService;
 use crate::os::media_session::{MediaSession, MediaSessionEvent};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::menu::{MenuBuilder, MenuItem};
@@ -665,6 +666,140 @@ pub fn run() {
             }
 
             let lyrics_service = SpicyLyricsService::new(&cache_root);
+            let scan_in_progress = Arc::new(AtomicBool::new(false));
+
+            // Background library watcher: automatically detects newly added or modified
+            // audio files (both on startup and while running, including NTFS/FUSE/mounted
+            // drives where inotify can miss events) and rescans without UI flicker when idle.
+            {
+                let watch_db = Arc::clone(&db_arc);
+                let watch_cache = cache_root.clone();
+                let watch_app = app.handle().clone();
+                let watch_flag = Arc::clone(&scan_in_progress);
+                std::thread::Builder::new()
+                    .name("umimuko-library-watcher".to_string())
+                    .spawn(move || {
+                        use crate::commands::LibraryScanProgressDto;
+                        use crate::library::migration::resolve_pending_migration_fks;
+                        use crate::library::scanner::{
+                            scan_folders_with_batches, SCAN_DB_BATCH_SIZE,
+                        };
+                        use crate::library::watcher::{
+                            find_pending_changes, snapshot_audio_files, DiskFileSnapshot,
+                            ScanFlagGuard,
+                        };
+
+                        let mut last_attempted = DiskFileSnapshot::new();
+                        std::thread::sleep(Duration::from_millis(1_000));
+
+                        loop {
+                            let (folders, db_sigs) = {
+                                let db = watch_db.lock().unwrap_or_else(|e| e.into_inner());
+                                let dirs = db
+                                    .list_folders()
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .map(|r| PathBuf::from(r.path))
+                                    .filter(|p| p.is_dir())
+                                    .collect::<Vec<_>>();
+                                let sigs = db.list_track_file_signatures().unwrap_or_default();
+                                (dirs, sigs)
+                            };
+
+                            if !folders.is_empty() {
+                                let snap1 = snapshot_audio_files(&folders);
+                                let pending1 =
+                                    find_pending_changes(&snap1, &db_sigs, &mut last_attempted);
+
+                                if !pending1.is_empty() {
+                                    // Debounce so files being copied/downloaded finish writing.
+                                    std::thread::sleep(Duration::from_millis(800));
+                                    let snap2 = snapshot_audio_files(&folders);
+                                    let settled = pending1
+                                        .iter()
+                                        .all(|(p, sig)| snap2.get(p) == Some(sig));
+
+                                    if settled {
+                                        if let Some(_guard) =
+                                            ScanFlagGuard::try_acquire(&watch_flag)
+                                        {
+                                            let fresh_sigs = {
+                                                let db = watch_db
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner());
+                                                db.list_track_file_signatures().unwrap_or_default()
+                                            };
+
+                                            let _ = watch_app.emit(
+                                                "library:progress",
+                                                LibraryScanProgressDto {
+                                                    scanning: true,
+                                                    scanned: 0,
+                                                    total: pending1.len(),
+                                                    current_file: Some(
+                                                        "Updating library...".to_string(),
+                                                    ),
+                                                },
+                                            );
+
+                                            let db_for_batch = Arc::clone(&watch_db);
+                                            let app_for_prog = watch_app.clone();
+                                            let res = scan_folders_with_batches(
+                                                &fresh_sigs,
+                                                &folders,
+                                                &watch_cache,
+                                                SCAN_DB_BATCH_SIZE,
+                                                |prog| {
+                                                    let _ = app_for_prog.emit(
+                                                        "library:progress",
+                                                        LibraryScanProgressDto {
+                                                            scanning: true,
+                                                            scanned: prog.scanned_files,
+                                                            total: prog.total_files,
+                                                            current_file: Some(prog.current_path),
+                                                        },
+                                                    );
+                                                },
+                                                |batch| {
+                                                    let db = db_for_batch
+                                                        .lock()
+                                                        .unwrap_or_else(|e| e.into_inner());
+                                                    db.upsert_tracks_batch(batch)
+                                                        .map(|_| ())
+                                                        .map_err(|e| e.to_string())
+                                                },
+                                            );
+
+                                            for (path, sig) in pending1 {
+                                                last_attempted.insert(path, sig);
+                                            }
+
+                                            {
+                                                let db = watch_db
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner());
+                                                let _ = resolve_pending_migration_fks(&db);
+                                            }
+
+                                            let _ = watch_app.emit(
+                                                "library:progress",
+                                                LibraryScanProgressDto {
+                                                    scanning: false,
+                                                    scanned: res.total_files,
+                                                    total: res.total_files,
+                                                    current_file: None,
+                                                },
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+
+                            std::thread::sleep(Duration::from_secs(3));
+                        }
+                    })
+                    .ok();
+            }
 
             app.manage(AppState {
                 db: db_arc.clone(),
@@ -674,6 +809,7 @@ pub fn run() {
                 cache_root,
                 sleep_timer,
                 queue_cache,
+                scan_in_progress,
             });
             app.manage(stats_tracker);
 
