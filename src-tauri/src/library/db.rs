@@ -16,6 +16,7 @@ pub enum DbError {
 
 pub type DbResult<T> = Result<T, DbError>;
 pub type TrackFileSignature = (i64, i64, Option<String>);
+pub type TrackSizeMtimeSignature = (i64, i64);
 pub type TrackPlayTotal = (i64, i64, i64, Option<i64>);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -401,6 +402,28 @@ impl Database {
                     row.get::<_, i64>(2)?,
                     row.get::<_, Option<String>>(3)?,
                 ),
+            ))
+        })?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (path, sig) = row?;
+            map.insert(path, sig);
+        }
+        Ok(map)
+    }
+
+    /// Lightweight signature map (`path -> (file_size, modified_at)`) without `artwork_path`
+    /// so the background watcher avoids loading and cloning artwork strings on every poll.
+    pub fn list_track_size_mtime_signatures(
+        &self,
+    ) -> DbResult<HashMap<String, TrackSizeMtimeSignature>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, file_size, modified_at FROM tracks")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                (row.get::<_, i64>(1)?, row.get::<_, i64>(2)?),
             ))
         })?;
         let mut map = HashMap::new();
@@ -1115,6 +1138,17 @@ mod tests {
         let fetched = db.get_track_by_path("/music/song_010.flac").unwrap().unwrap();
         assert_eq!(fetched.title, "Updated Song 10");
         assert_eq!(fetched.artwork_path.as_deref(), Some("/cache/covers-v1/abc.png"));
+
+        let light_sigs = db.list_track_size_mtime_signatures().unwrap();
+        assert_eq!(light_sigs.len(), 150);
+        assert_eq!(
+            light_sigs.get("/music/song_010.flac"),
+            Some(&(9_800_000, 1_700_000_000))
+        );
+        db.delete_track("trk_10").unwrap();
+        let light_after_delete = db.list_track_size_mtime_signatures().unwrap();
+        assert_eq!(light_after_delete.len(), 149);
+        assert!(!light_after_delete.contains_key("/music/song_010.flac"));
     }
 
     #[test]

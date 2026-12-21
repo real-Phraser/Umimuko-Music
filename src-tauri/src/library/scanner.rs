@@ -40,6 +40,35 @@ pub struct ScanResult {
     pub errors: Vec<String>,
 }
 
+/// Outcome of scanning an explicit list of audio files, separating per-file read/metadata
+/// errors from transient batch DB upsert failures.
+#[derive(Debug, Clone, Default)]
+pub struct FileScanOutcome {
+    pub result: ScanResult,
+    pub failed_read_paths: Vec<String>,
+    pub failed_upsert_paths: Vec<String>,
+}
+
+/// Returns `true` when `path_str` is absent from `existing_signatures`, its `(size, mtime)`
+/// changed, or its cached `artwork_path` no longer exists on disk.
+pub(crate) fn needs_rescan(
+    existing_signatures: &HashMap<String, (i64, i64, Option<String>)>,
+    path_str: &str,
+    file_size: i64,
+    modified_at: i64,
+) -> bool {
+    match existing_signatures.get(path_str) {
+        Some((existing_size, existing_mtime, existing_art)) => {
+            let art_ok = existing_art
+                .as_deref()
+                .map(|p| Path::new(p).is_file())
+                .unwrap_or(true);
+            !(*existing_size == file_size && *existing_mtime == modified_at && art_ok)
+        }
+        None => true,
+    }
+}
+
 /// Checks whether a path has one of the supported audio extensions (case-insensitive).
 pub fn is_supported_audio_file(path: &Path) -> bool {
     path.extension()
@@ -117,27 +146,88 @@ pub fn scan_folders_with_batches<P, B>(
     folders: &[PathBuf],
     cache_root: &Path,
     batch_size: usize,
-    mut on_progress: P,
-    mut flush_batch: B,
+    on_progress: P,
+    flush_batch: B,
 ) -> ScanResult
 where
     P: FnMut(ScanProgress),
     B: FnMut(&[TrackRecord]) -> Result<(), String>,
 {
     let (files, unsupported_files) = collect_audio_files_with_unsupported(folders);
+    scan_files_internal(
+        existing_signatures,
+        &files,
+        &unsupported_files,
+        cache_root,
+        batch_size,
+        true,
+        on_progress,
+        flush_batch,
+    )
+    .result
+}
+
+/// Scans only the explicitly provided audio `files` (reusing tag reading, cover caching,
+/// and batched DB flushing), skips unchanged files without emitting progress events for them,
+/// and reports which paths failed reading vs failed batch DB upsert.
+pub fn scan_files_with_batches<P, B>(
+    existing_signatures: &HashMap<String, (i64, i64, Option<String>)>,
+    files: &[PathBuf],
+    cache_root: &Path,
+    batch_size: usize,
+    on_progress: P,
+    flush_batch: B,
+) -> FileScanOutcome
+where
+    P: FnMut(ScanProgress),
+    B: FnMut(&[TrackRecord]) -> Result<(), String>,
+{
+    let mut sorted_files = files.to_vec();
+    sorted_files.sort();
+    sorted_files.dedup();
+    scan_files_internal(
+        existing_signatures,
+        &sorted_files,
+        &[],
+        cache_root,
+        batch_size,
+        false,
+        on_progress,
+        flush_batch,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_files_internal<P, B>(
+    existing_signatures: &HashMap<String, (i64, i64, Option<String>)>,
+    files: &[PathBuf],
+    unsupported_files: &[PathBuf],
+    cache_root: &Path,
+    batch_size: usize,
+    emit_skipped_progress: bool,
+    mut on_progress: P,
+    mut flush_batch: B,
+) -> FileScanOutcome
+where
+    P: FnMut(ScanProgress),
+    B: FnMut(&[TrackRecord]) -> Result<(), String>,
+{
     let total_files = files.len();
-    let mut result = ScanResult {
-        total_files,
+    let mut outcome = FileScanOutcome {
+        result: ScanResult {
+            total_files,
+            ..Default::default()
+        },
         ..Default::default()
     };
 
     for unsup in unsupported_files {
-        result.skipped_files += 1;
+        outcome.result.skipped_files += 1;
         let ext = unsup
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("unknown");
-        result.errors.push(format!(
+        outcome.result.errors.push(format!(
             "{}: Unsupported audio format (.{ext}) skipped",
             unsup.display()
         ));
@@ -153,12 +243,13 @@ where
         let fs_meta = match std::fs::metadata(file_path) {
             Ok(m) => m,
             Err(e) => {
-                result.skipped_files += 1;
-                result.errors.push(format!("{path_str}: {e}"));
+                outcome.result.skipped_files += 1;
+                outcome.result.errors.push(format!("{path_str}: {e}"));
+                outcome.failed_read_paths.push(path_str.clone());
                 on_progress(ScanProgress {
                     scanned_files: idx + 1,
                     total_files,
-                    imported_tracks: result.imported_tracks,
+                    imported_tracks: outcome.result.imported_tracks,
                     current_path: path_str,
                 });
                 continue;
@@ -169,23 +260,17 @@ where
         let modified_at = modified_unix_secs(&fs_meta);
 
         // Skip unchanged files already in DB whose cached artwork (if any) is still present
-        if let Some((existing_size, existing_mtime, existing_art)) =
-            existing_signatures.get(&path_str)
-        {
-            let art_ok = existing_art
-                .as_deref()
-                .map(|p| Path::new(p).is_file())
-                .unwrap_or(true);
-            if *existing_size == file_size && *existing_mtime == modified_at && art_ok {
-                result.skipped_files += 1;
+        if !needs_rescan(existing_signatures, &path_str, file_size, modified_at) {
+            outcome.result.skipped_files += 1;
+            if emit_skipped_progress {
                 on_progress(ScanProgress {
                     scanned_files: idx + 1,
                     total_files,
-                    imported_tracks: result.imported_tracks,
+                    imported_tracks: outcome.result.imported_tracks,
                     current_path: path_str,
                 });
-                continue;
             }
+            continue;
         }
 
         match read_metadata(file_path) {
@@ -225,34 +310,51 @@ where
 
                 if pending.len() >= effective_batch {
                     match flush_batch(&pending) {
-                        Ok(()) => result.imported_tracks += pending.len(),
-                        Err(e) => result.errors.push(format!("Batch upsert failed: {e}")),
+                        Ok(()) => outcome.result.imported_tracks += pending.len(),
+                        Err(e) => {
+                            outcome
+                                .result
+                                .errors
+                                .push(format!("Batch upsert failed: {e}"));
+                            outcome
+                                .failed_upsert_paths
+                                .extend(pending.iter().map(|r| r.path.clone()));
+                        }
                     }
                     pending.clear();
                 }
             }
             Err(e) => {
-                result.skipped_files += 1;
-                result.errors.push(format!("{path_str}: {e}"));
+                outcome.result.skipped_files += 1;
+                outcome.result.errors.push(format!("{path_str}: {e}"));
+                outcome.failed_read_paths.push(path_str.clone());
             }
         }
 
         on_progress(ScanProgress {
             scanned_files: idx + 1,
             total_files,
-            imported_tracks: result.imported_tracks,
+            imported_tracks: outcome.result.imported_tracks,
             current_path: path_str,
         });
     }
 
     if !pending.is_empty() {
         match flush_batch(&pending) {
-            Ok(()) => result.imported_tracks += pending.len(),
-            Err(e) => result.errors.push(format!("Batch upsert failed: {e}")),
+            Ok(()) => outcome.result.imported_tracks += pending.len(),
+            Err(e) => {
+                outcome
+                    .result
+                    .errors
+                    .push(format!("Batch upsert failed: {e}"));
+                outcome
+                    .failed_upsert_paths
+                    .extend(pending.iter().map(|r| r.path.clone()));
+            }
         }
     }
 
-    result
+    outcome
 }
 
 /// Recursively scans `folders`, reads tags via `lofty`, caches cover art in `cache_root/covers-v1/`,
@@ -472,6 +574,130 @@ mod tests {
         let second = scan_folders(&db, &[music_dir], &cache_dir, |_| {});
         assert_eq!(second.imported_tracks, 0);
         assert_eq!(second.skipped_files, 5);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_scan_files_with_batches_skips_progress_and_tracks_failure_kinds() {
+        let tmp =
+            std::env::temp_dir().join(format!("umimuko_scan_targeted_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let music_dir = tmp.join("music");
+        let cache_dir = tmp.join("cache");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        std::fs::create_dir_all(&cache_dir).unwrap();
+
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&40u32.to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&44100u32.to_le_bytes());
+        wav.extend_from_slice(&88200u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&4u32.to_le_bytes());
+        wav.extend_from_slice(&[0u8; 4]);
+
+        let unchanged = music_dir.join("00_unchanged.wav");
+        let ok1 = music_dir.join("01_ok.wav");
+        let ok2 = music_dir.join("02_ok.wav");
+        let corrupt = music_dir.join("03_corrupt.wav");
+        let ok3 = music_dir.join("04_trailing_fail.wav");
+        let untouched = music_dir.join("05_untouched.wav");
+
+        for p in [&unchanged, &ok1, &ok2, &ok3, &untouched] {
+            std::fs::write(p, &wav).unwrap();
+        }
+        std::fs::write(&corrupt, b"not a valid wav file").unwrap();
+
+        let meta_u = std::fs::metadata(&unchanged).unwrap();
+        let mut sigs = HashMap::new();
+        sigs.insert(
+            unchanged.to_string_lossy().to_string(),
+            (meta_u.len() as i64, modified_unix_secs(&meta_u), None),
+        );
+
+        let files = vec![
+            unchanged.clone(),
+            ok1.clone(),
+            ok2.clone(),
+            corrupt.clone(),
+            ok3.clone(),
+        ];
+        let mut progress_paths = Vec::new();
+        let mut batch_num = 0usize;
+        let outcome = scan_files_with_batches(
+            &sigs,
+            &files,
+            &cache_dir,
+            2,
+            |prog| {
+                assert_eq!(prog.total_files, 5);
+                progress_paths.push(prog.current_path);
+            },
+            |_batch| {
+                batch_num += 1;
+                if batch_num == 2 {
+                    Err("SQLITE_BUSY".to_string())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+
+        // Unchanged file must not emit progress; untouched file was not scanned at all.
+        assert!(!progress_paths.contains(&unchanged.to_string_lossy().to_string()));
+        assert!(!progress_paths.contains(&untouched.to_string_lossy().to_string()));
+        assert_eq!(progress_paths.len(), 4);
+        assert_eq!(outcome.result.total_files, 5);
+        assert_eq!(outcome.result.imported_tracks, 2);
+        assert_eq!(outcome.result.skipped_files, 2); // unchanged + corrupt
+        assert_eq!(
+            outcome.failed_read_paths,
+            vec![corrupt.to_string_lossy().to_string()]
+        );
+        assert_eq!(
+            outcome.failed_upsert_paths,
+            vec![ok3.to_string_lossy().to_string()]
+        );
+        assert!(outcome
+            .result
+            .errors
+            .iter()
+            .any(|e| e.contains("SQLITE_BUSY")));
+
+        // Mid-loop batch failure should also record every path in the failing batch.
+        let mut mid_batch = 0usize;
+        let mid_outcome = scan_files_with_batches(
+            &HashMap::new(),
+            &[ok1.clone(), ok2.clone(), ok3.clone()],
+            &cache_dir,
+            2,
+            |_| {},
+            |_batch| {
+                mid_batch += 1;
+                if mid_batch == 1 {
+                    Err("disk full".to_string())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(mid_outcome.result.imported_tracks, 1);
+        assert_eq!(
+            mid_outcome.failed_upsert_paths,
+            vec![
+                ok1.to_string_lossy().to_string(),
+                ok2.to_string_lossy().to_string(),
+            ]
+        );
+        assert!(mid_outcome.failed_read_paths.is_empty());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
