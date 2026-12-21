@@ -614,6 +614,8 @@ fn run_cpal_host(shared: Arc<SharedAudioState>, fmt_tx: mpsc::Sender<HostInitRes
     shared.stream_alive.store(false, Ordering::Release);
 }
 
+const FLUSH_TIMEOUT: Duration = Duration::from_millis(150);
+
 fn is_flush_pending(shared: &SharedAudioState, slot: usize) -> bool {
     let slot = slot.min(1);
     shared.flush_req[slot].load(Ordering::Acquire) != shared.flush_ack[slot].load(Ordering::Acquire)
@@ -622,7 +624,7 @@ fn is_flush_pending(shared: &SharedAudioState, slot: usize) -> bool {
 fn request_flush(shared: &SharedAudioState, slot: usize) -> u64 {
     let slot = slot.min(1);
     let target = shared.flush_req[slot].fetch_add(1, Ordering::AcqRel) + 1;
-    let deadline = Instant::now() + Duration::from_millis(150);
+    let deadline = Instant::now() + FLUSH_TIMEOUT;
     while shared.flush_ack[slot].load(Ordering::Acquire) < target {
         if !shared.stream_alive.load(Ordering::Acquire) {
             shared.played_frames[slot].store(0, Ordering::Relaxed);
@@ -635,6 +637,59 @@ fn request_flush(shared: &SharedAudioState, slot: usize) -> u64 {
         thread::sleep(Duration::from_millis(1));
     }
     target
+}
+
+fn request_flush_both(shared: &SharedAudioState) -> [u64; 2] {
+    let targets = [
+        shared.flush_req[0].fetch_add(1, Ordering::AcqRel) + 1,
+        shared.flush_req[1].fetch_add(1, Ordering::AcqRel) + 1,
+    ];
+    let deadline = Instant::now() + FLUSH_TIMEOUT;
+    loop {
+        let mut all_acked = true;
+        let stream_alive = shared.stream_alive.load(Ordering::Acquire);
+        for (slot, &target) in targets.iter().enumerate() {
+            if shared.flush_ack[slot].load(Ordering::Acquire) < target {
+                if !stream_alive {
+                    shared.played_frames[slot].store(0, Ordering::Relaxed);
+                    shared.flush_ack[slot].store(target, Ordering::Release);
+                } else {
+                    all_acked = false;
+                }
+            }
+        }
+        if all_acked || Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    targets
+}
+
+fn fill_and_activate_secondary(
+    sec: &mut ActiveStream,
+    prod: &mut HeapProd<f32>,
+    shared: &SharedAudioState,
+    sec_slot: usize,
+    device_ch: usize,
+    playback_rate: f32,
+    pending_crossfade_total_frames: &mut Option<u64>,
+) -> u64 {
+    let sec_slot = sec_slot.min(1);
+    if is_flush_pending(shared, sec_slot)
+        || shared.flush_ack[sec_slot].load(Ordering::Acquire) < sec.min_flush_ack
+    {
+        return 0;
+    }
+    let pushed = sec.fill_producer(prod, device_ch, playback_rate) as u64;
+    if let Some(total_frames) = pending_crossfade_total_frames.take() {
+        shared
+            .crossfade_total_frames
+            .store(total_frames.max(1), Ordering::Relaxed);
+        shared.crossfade_pos_frames.store(0, Ordering::Relaxed);
+        shared.crossfade_active.store(true, Ordering::Release);
+    }
+    pushed
 }
 
 struct ActiveStream {
@@ -996,6 +1051,7 @@ fn run_decoder_worker(
     let mut pushed_frames: [u64; 2] = [0, 0];
     let mut primary: Option<ActiveStream> = None;
     let mut secondary: Option<ActiveStream> = None;
+    let mut pending_crossfade_total_frames: Option<u64> = None;
     let mut gapless_next: Option<ActiveStream> = None;
     let mut gapless_boundary_frames: Option<u64> = None;
     let mut last_tick = Instant::now();
@@ -1048,11 +1104,13 @@ fn run_decoder_worker(
     };
 
     let cancel_transitions = |secondary: &mut Option<ActiveStream>,
+                              pending_crossfade_total_frames: &mut Option<u64>,
                               gapless_next: &mut Option<ActiveStream>,
                               gapless_boundary_frames: &mut Option<u64>,
                               shared: &Arc<SharedAudioState>,
                               active_slot: usize| {
         *secondary = None;
+        *pending_crossfade_total_frames = None;
         *gapless_next = None;
         *gapless_boundary_frames = None;
         shared.crossfade_active.store(false, Ordering::Release);
@@ -1177,11 +1235,11 @@ fn run_decoder_worker(
                     status = PlaybackStatus::Stopped;
                     shared.playing.store(false, Ordering::Release);
                     shared.crossfade_active.store(false, Ordering::Release);
-                    request_flush(&shared, 0);
-                    request_flush(&shared, 1);
+                    request_flush_both(&shared);
                     pushed_frames = [0, 0];
                     primary = None;
                     secondary = None;
+                    pending_crossfade_total_frames = None;
                     gapless_next = None;
                     gapless_boundary_frames = None;
                     emit_state(
@@ -1199,6 +1257,7 @@ fn run_decoder_worker(
                 EngineCommand::SeekMs(ms) => {
                     cancel_transitions(
                         &mut secondary,
+                        &mut pending_crossfade_total_frames,
                         &mut gapless_next,
                         &mut gapless_boundary_frames,
                         &shared,
@@ -1236,6 +1295,7 @@ fn run_decoder_worker(
                             &track,
                             &mut primary,
                             &mut secondary,
+                            &mut pending_crossfade_total_frames,
                             &mut gapless_next,
                             &mut gapless_boundary_frames,
                             &shared,
@@ -1271,6 +1331,7 @@ fn run_decoder_worker(
                     if pos > 3000 {
                         cancel_transitions(
                             &mut secondary,
+                            &mut pending_crossfade_total_frames,
                             &mut gapless_next,
                             &mut gapless_boundary_frames,
                             &shared,
@@ -1290,6 +1351,7 @@ fn run_decoder_worker(
                             &track,
                             &mut primary,
                             &mut secondary,
+                            &mut pending_crossfade_total_frames,
                             &mut gapless_next,
                             &mut gapless_boundary_frames,
                             &shared,
@@ -1325,6 +1387,7 @@ fn run_decoder_worker(
                             &track,
                             &mut primary,
                             &mut secondary,
+                            &mut pending_crossfade_total_frames,
                             &mut gapless_next,
                             &mut gapless_boundary_frames,
                             &shared,
@@ -1366,6 +1429,7 @@ fn run_decoder_worker(
                             &track,
                             &mut primary,
                             &mut secondary,
+                            &mut pending_crossfade_total_frames,
                             &mut gapless_next,
                             &mut gapless_boundary_frames,
                             &shared,
@@ -1382,14 +1446,12 @@ fn run_decoder_worker(
                     } else {
                         status = PlaybackStatus::Stopped;
                         shared.playing.store(false, Ordering::Release);
-                        cancel_transitions(
-                            &mut secondary,
-                            &mut gapless_next,
-                            &mut gapless_boundary_frames,
-                            &shared,
-                            active_slot,
-                        );
-                        request_flush(&shared, active_slot);
+                        shared.crossfade_active.store(false, Ordering::Release);
+                        secondary = None;
+                        pending_crossfade_total_frames = None;
+                        gapless_next = None;
+                        gapless_boundary_frames = None;
+                        request_flush_both(&shared);
                         pushed_frames = [0, 0];
                         primary = None;
                     }
@@ -1425,6 +1487,7 @@ fn run_decoder_worker(
                                     &next_track,
                                     &mut primary,
                                     &mut secondary,
+                                    &mut pending_crossfade_total_frames,
                                     &mut gapless_next,
                                     &mut gapless_boundary_frames,
                                     &shared,
@@ -1441,14 +1504,12 @@ fn run_decoder_worker(
                             } else {
                                 status = PlaybackStatus::Stopped;
                                 shared.playing.store(false, Ordering::Release);
-                                cancel_transitions(
-                                    &mut secondary,
-                                    &mut gapless_next,
-                                    &mut gapless_boundary_frames,
-                                    &shared,
-                                    active_slot,
-                                );
-                                request_flush(&shared, active_slot);
+                                shared.crossfade_active.store(false, Ordering::Release);
+                                secondary = None;
+                                pending_crossfade_total_frames = None;
+                                gapless_next = None;
+                                gapless_boundary_frames = None;
+                                request_flush_both(&shared);
                                 pushed_frames = [0, 0];
                                 primary = None;
                             }
@@ -1484,6 +1545,7 @@ fn run_decoder_worker(
                                 &curr,
                                 &mut primary,
                                 &mut secondary,
+                                &mut pending_crossfade_total_frames,
                                 &mut gapless_next,
                                 &mut gapless_boundary_frames,
                                 &shared,
@@ -1529,6 +1591,7 @@ fn run_decoder_worker(
                                 &curr,
                                 &mut primary,
                                 &mut secondary,
+                                &mut pending_crossfade_total_frames,
                                 &mut gapless_next,
                                 &mut gapless_boundary_frames,
                                 &shared,
@@ -1569,11 +1632,11 @@ fn run_decoder_worker(
                     status = PlaybackStatus::Stopped;
                     shared.playing.store(false, Ordering::Release);
                     shared.crossfade_active.store(false, Ordering::Release);
-                    request_flush(&shared, 0);
-                    request_flush(&shared, 1);
+                    request_flush_both(&shared);
                     pushed_frames = [0, 0];
                     primary = None;
                     secondary = None;
+                    pending_crossfade_total_frames = None;
                     gapless_next = None;
                     gapless_boundary_frames = None;
                     emit_queue(&queue);
@@ -1753,7 +1816,7 @@ fn run_decoder_worker(
                         if let Some(next_track) =
                             next_idx_opt.and_then(|idx| queue.tracks().get(idx)).cloned()
                         {
-                            request_flush(&shared, sec_slot);
+                            let sec_flush_target = request_flush(&shared, sec_slot);
                             pushed_frames[sec_slot] = 0;
                             if let Ok(mut sec) = ActiveStream::open(
                                 &next_track,
@@ -1762,18 +1825,10 @@ fn run_decoder_worker(
                                 &eq_config,
                                 playback_rate,
                             ) {
-                                pushed_frames[sec_slot] += sec.fill_producer(
-                                    &mut prods[sec_slot],
-                                    device_ch,
-                                    playback_rate,
-                                ) as u64;
+                                sec.min_flush_ack = sec_flush_target;
                                 let total_frames =
                                     ((eff_ms as f64 / 1000.0) * f64::from(device_sr)) as u64;
-                                shared
-                                    .crossfade_total_frames
-                                    .store(total_frames.max(1), Ordering::Relaxed);
-                                shared.crossfade_pos_frames.store(0, Ordering::Relaxed);
-                                shared.crossfade_active.store(true, Ordering::Release);
+                                pending_crossfade_total_frames = Some(total_frames.max(1));
                                 secondary = Some(sec);
                             }
                         }
@@ -1814,8 +1869,15 @@ fn run_decoder_worker(
                 }
 
                 if let Some(sec) = secondary.as_mut() {
-                    pushed_frames[sec_slot] +=
-                        sec.fill_producer(&mut prods[sec_slot], device_ch, playback_rate) as u64;
+                    pushed_frames[sec_slot] += fill_and_activate_secondary(
+                        sec,
+                        &mut prods[sec_slot],
+                        &shared,
+                        sec_slot,
+                        device_ch,
+                        playback_rate,
+                        &mut pending_crossfade_total_frames,
+                    );
                 }
                 if !active_flush_pending {
                     if let Some(g) = gapless_next.as_mut() {
@@ -1868,6 +1930,7 @@ fn run_decoder_worker(
                 if let Some(sec) = secondary.take() {
                     // Dual-slot handoff: atomically switch active_slot to sec_slot,
                     // turn off crossfade, and flush the old outgoing slot. Zero samples dropped!
+                    pending_crossfade_total_frames = None;
                     let old_slot = active_slot;
                     active_slot = 1 - active_slot;
                     shared
@@ -1898,6 +1961,7 @@ fn run_decoder_worker(
                         &next_track,
                         &mut primary,
                         &mut secondary,
+                        &mut pending_crossfade_total_frames,
                         &mut gapless_next,
                         &mut gapless_boundary_frames,
                         &shared,
@@ -1929,11 +1993,11 @@ fn run_decoder_worker(
                     status = PlaybackStatus::Stopped;
                     shared.playing.store(false, Ordering::Release);
                     shared.crossfade_active.store(false, Ordering::Release);
-                    request_flush(&shared, 0);
-                    request_flush(&shared, 1);
+                    request_flush_both(&shared);
                     pushed_frames = [0, 0];
                     primary = None;
                     secondary = None;
+                    pending_crossfade_total_frames = None;
                     gapless_next = None;
                     gapless_boundary_frames = None;
                     emit_state(
@@ -1975,6 +2039,7 @@ fn load_track_as_primary(
     track: &TrackRef,
     primary: &mut Option<ActiveStream>,
     secondary: &mut Option<ActiveStream>,
+    pending_crossfade_total_frames: &mut Option<u64>,
     gapless_next: &mut Option<ActiveStream>,
     gapless_boundary_frames: &mut Option<u64>,
     shared: &Arc<SharedAudioState>,
@@ -1990,9 +2055,10 @@ fn load_track_as_primary(
 ) {
     shared.crossfade_active.store(false, Ordering::Release);
     *secondary = None;
+    *pending_crossfade_total_frames = None;
     *gapless_next = None;
     *gapless_boundary_frames = None;
-    let flush_targets = [request_flush(shared, 0), request_flush(shared, 1)];
+    let flush_targets = request_flush_both(shared);
     *pushed_frames = [0, 0];
     let active_flush_target = flush_targets[active_slot.min(1)];
 
@@ -2302,6 +2368,180 @@ mod tests {
         shared.played_frames[0].store(24_000, Ordering::Relaxed); // 500ms @ 48kHz
         let (pos_mid, _) = stream.update_position_ms(&shared, 0, 48000, 1.0);
         assert_eq!(pos_mid, 500);
+
+        let _ = std::fs::remove_file(&wav_path);
+    }
+
+    #[test]
+    fn test_request_flush_both_when_stream_not_alive() {
+        let shared = SharedAudioState::new();
+        shared.played_frames[0].store(12_345, Ordering::Relaxed);
+        shared.played_frames[1].store(67_890, Ordering::Relaxed);
+
+        let targets = request_flush_both(&shared);
+        assert_eq!(targets, [1, 1]);
+        assert_eq!(shared.flush_req[0].load(Ordering::Acquire), 1);
+        assert_eq!(shared.flush_req[1].load(Ordering::Acquire), 1);
+        assert_eq!(shared.flush_ack[0].load(Ordering::Acquire), 1);
+        assert_eq!(shared.flush_ack[1].load(Ordering::Acquire), 1);
+        assert_eq!(shared.played_frames[0].load(Ordering::Relaxed), 0);
+        assert_eq!(shared.played_frames[1].load(Ordering::Relaxed), 0);
+        assert!(!is_flush_pending(&shared, 0));
+        assert!(!is_flush_pending(&shared, 1));
+
+        let next_targets = request_flush_both(&shared);
+        assert_eq!(next_targets, [2, 2]);
+        assert_eq!(shared.flush_ack[0].load(Ordering::Acquire), 2);
+        assert_eq!(shared.flush_ack[1].load(Ordering::Acquire), 2);
+    }
+
+    #[test]
+    fn test_request_flush_both_increments_and_waits_in_parallel() {
+        let shared = Arc::new(SharedAudioState::new());
+        shared.stream_alive.store(true, Ordering::Release);
+        shared.played_frames[0].store(1_000, Ordering::Relaxed);
+        shared.played_frames[1].store(2_000, Ordering::Relaxed);
+
+        let ack_shared = Arc::clone(&shared);
+        let ack_thread = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                if ack_shared.flush_req[0].load(Ordering::Acquire) == 1
+                    && ack_shared.flush_req[1].load(Ordering::Acquire) == 1
+                {
+                    ack_shared.played_frames[1].store(0, Ordering::Relaxed);
+                    ack_shared.flush_ack[1].store(1, Ordering::Release);
+                    ack_shared.played_frames[0].store(0, Ordering::Relaxed);
+                    ack_shared.flush_ack[0].store(1, Ordering::Release);
+                    return true;
+                }
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+
+        let targets = request_flush_both(&shared);
+        assert!(ack_thread.join().expect("ack thread joined"));
+        assert_eq!(targets, [1, 1]);
+        assert_eq!(shared.flush_ack[0].load(Ordering::Acquire), 1);
+        assert_eq!(shared.flush_ack[1].load(Ordering::Acquire), 1);
+        assert_eq!(shared.played_frames[0].load(Ordering::Relaxed), 0);
+        assert_eq!(shared.played_frames[1].load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn test_request_flush_both_shares_single_timeout_deadline() {
+        let shared = SharedAudioState::new();
+        shared.stream_alive.store(true, Ordering::Release);
+
+        let start = Instant::now();
+        let targets = request_flush_both(&shared);
+        let elapsed = start.elapsed();
+
+        assert_eq!(targets, [1, 1]);
+        assert!(is_flush_pending(&shared, 0));
+        assert!(is_flush_pending(&shared, 1));
+        assert!(
+            elapsed < FLUSH_TIMEOUT * 2 - Duration::from_millis(20),
+            "expected single shared flush timeout, elapsed {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn test_crossfade_defers_fill_and_activation_until_sec_flush_acked() {
+        let wav_path = std::env::temp_dir().join(format!(
+            "umimuko_xfade_defer_{}.wav",
+            std::process::id()
+        ));
+        write_test_wav(&wav_path, 48000, 2, 500);
+
+        let track = TrackRef {
+            id: "test-xfade-defer-1".to_string(),
+            path: wav_path.to_string_lossy().to_string(),
+            title: "Crossfade Defer Test".to_string(),
+            artist: "Umimuko".to_string(),
+            album: "Tests".to_string(),
+            duration_ms: 500,
+            artwork_path: None,
+        };
+
+        let shared = SharedAudioState::new();
+        shared.stream_alive.store(true, Ordering::Release);
+        let rb = HeapRb::<f32>::new(48000 * 2);
+        let (mut prod, _cons) = rb.split();
+
+        let mut sec = ActiveStream::open(&track, 48000, 2, &EqConfig::default(), 1.0)
+            .expect("open 48k wav");
+        sec.min_flush_ack = 1;
+        let mut pending_total = Some(24_000);
+
+        // Case 1: flush_ack has not reached min_flush_ack yet (even if req == ack == 0).
+        let pushed_before_req = fill_and_activate_secondary(
+            &mut sec,
+            &mut prod,
+            &shared,
+            1,
+            2,
+            1.0,
+            &mut pending_total,
+        );
+        assert_eq!(pushed_before_req, 0);
+        assert_eq!(prod.occupied_len(), 0);
+        assert!(!shared.crossfade_active.load(Ordering::Acquire));
+        assert_eq!(pending_total, Some(24_000));
+
+        // Case 2: flush timed out (req = 1, ack = 0).
+        shared.flush_req[1].store(1, Ordering::Release);
+        let pushed_pending = fill_and_activate_secondary(
+            &mut sec,
+            &mut prod,
+            &shared,
+            1,
+            2,
+            1.0,
+            &mut pending_total,
+        );
+        assert_eq!(pushed_pending, 0);
+        assert_eq!(prod.occupied_len(), 0);
+        assert!(!shared.crossfade_active.load(Ordering::Acquire));
+        assert_eq!(pending_total, Some(24_000));
+
+        // Case 3: ack reached min_flush_ack (1), but a newer flush (2) is still pending.
+        shared.flush_req[1].store(2, Ordering::Release);
+        shared.flush_ack[1].store(1, Ordering::Release);
+        let pushed_newer_pending = fill_and_activate_secondary(
+            &mut sec,
+            &mut prod,
+            &shared,
+            1,
+            2,
+            1.0,
+            &mut pending_total,
+        );
+        assert_eq!(pushed_newer_pending, 0);
+        assert_eq!(prod.occupied_len(), 0);
+        assert!(!shared.crossfade_active.load(Ordering::Acquire));
+        assert_eq!(pending_total, Some(24_000));
+
+        // Case 4: callback acknowledges latest flush (req == ack == 2 >= min_flush_ack).
+        shared.flush_ack[1].store(2, Ordering::Release);
+        let pushed_ready = fill_and_activate_secondary(
+            &mut sec,
+            &mut prod,
+            &shared,
+            1,
+            2,
+            1.0,
+            &mut pending_total,
+        );
+        assert!(pushed_ready > 0);
+        assert!(prod.occupied_len() > 0);
+        assert!(shared.crossfade_active.load(Ordering::Acquire));
+        assert_eq!(shared.crossfade_total_frames.load(Ordering::Relaxed), 24_000);
+        assert_eq!(shared.crossfade_pos_frames.load(Ordering::Relaxed), 0);
+        assert!(pending_total.is_none());
 
         let _ = std::fs::remove_file(&wav_path);
     }

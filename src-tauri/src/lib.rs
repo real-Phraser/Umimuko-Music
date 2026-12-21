@@ -16,7 +16,7 @@ use crate::library::db::{app_data_dir, Database, PlaybackSession};
 use crate::library::migration::migrate_legacy_v0261;
 use crate::lyrics::service::SpicyLyricsService;
 use crate::os::media_session::{MediaSession, MediaSessionEvent};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -174,6 +174,18 @@ fn calculate_faded_volume(base_vol: u8, remaining_secs: u64, fade_secs: u64) -> 
     (f64::from(base_vol) * factor).round().clamp(0.0, 100.0) as u8
 }
 
+/// Returns only the cover-art cache directories that should be exposed via `asset://`.
+/// Never allows `data_dir` itself (which contains `library.db` and API keys).
+fn asset_scope_dirs(cache_root: &Path, data_dir: &Path) -> Vec<PathBuf> {
+    let target_covers = cache_root.join("covers-v1");
+    let legacy_covers = data_dir.join("cache").join("covers-v1");
+    let mut dirs = vec![target_covers.clone()];
+    if legacy_covers != target_covers && legacy_covers.is_dir() {
+        dirs.push(legacy_covers);
+    }
+    dirs
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     os::window_theme::configure_windows_aumid();
@@ -203,19 +215,6 @@ pub fn run() {
             let initial_settings = load_app_settings(&db);
             let cache_root = crate::library::db::app_cache_dir()
                 .unwrap_or_else(|_| data_dir.join("cache"));
-            let _ = std::fs::create_dir_all(&cache_root);
-
-            // On Linux/macOS, Tauri's default asset scope glob ("**") sets
-            // require_literal_leading_dot = true, which blocks dot-directories like
-            // ~/.cache and ~/.local. Explicitly allow cache_root and data_dir so
-            // cached album covers always load without exposing unrelated dotfiles.
-            let asset_scope = app.asset_protocol_scope();
-            if let Err(err) = asset_scope.allow_directory(&cache_root, true) {
-                tracing::warn!("Failed allowing cache_root on asset protocol scope: {err}");
-            }
-            if let Err(err) = asset_scope.allow_directory(&data_dir, true) {
-                tracing::warn!("Failed allowing data_dir on asset protocol scope: {err}");
-            }
             let legacy_covers = data_dir.join("cache").join("covers-v1");
             let target_covers = cache_root.join("covers-v1");
             if legacy_covers != target_covers
@@ -232,6 +231,21 @@ pub fn run() {
                             }
                         }
                     }
+                }
+            }
+            let _ = std::fs::create_dir_all(&target_covers);
+
+            // On Linux/macOS, Tauri's default asset scope glob ("**") sets
+            // require_literal_leading_dot = true, which blocks dot-directories like
+            // ~/.cache and ~/.local. Explicitly allow only the cover-cache directory
+            // (never data_dir, which holds library.db) so cached album covers load safely.
+            let asset_scope = app.asset_protocol_scope();
+            for dir in asset_scope_dirs(&cache_root, &data_dir) {
+                if let Err(err) = asset_scope.allow_directory(&dir, true) {
+                    tracing::warn!(
+                        "Failed allowing cover cache dir {} on asset protocol scope: {err}",
+                        dir.display()
+                    );
                 }
             }
 
@@ -682,12 +696,16 @@ pub fn run() {
                         use crate::commands::LibraryScanProgressDto;
                         use crate::library::migration::resolve_pending_migration_fks;
                         use crate::library::scanner::{
-                            scan_folders_with_batches, SCAN_DB_BATCH_SIZE,
+                            scan_files_with_batches, SCAN_DB_BATCH_SIZE,
                         };
                         use crate::library::watcher::{
-                            find_pending_changes, snapshot_audio_files, DiskFileSnapshot,
+                            file_signature, filter_pending_for_scan, find_pending_changes,
+                            snapshot_audio_files, update_last_attempted, DiskFileSnapshot,
                             ScanFlagGuard,
                         };
+
+                        const WATCHER_POLL_INTERVAL: Duration = Duration::from_secs(10);
+                        const WATCHER_DEBOUNCE_DELAY: Duration = Duration::from_millis(800);
 
                         let mut last_attempted = DiskFileSnapshot::new();
                         std::thread::sleep(Duration::from_millis(1_000));
@@ -702,8 +720,14 @@ pub fn run() {
                                     .map(|r| PathBuf::from(r.path))
                                     .filter(|p| p.is_dir())
                                     .collect::<Vec<_>>();
-                                let sigs = db.list_track_file_signatures().unwrap_or_default();
-                                (dirs, sigs)
+                                if dirs.is_empty() {
+                                    (dirs, DiskFileSnapshot::new())
+                                } else {
+                                    let sigs = db
+                                        .list_track_size_mtime_signatures()
+                                        .unwrap_or_default();
+                                    (dirs, sigs)
+                                }
                             };
 
                             if !folders.is_empty() {
@@ -713,11 +737,10 @@ pub fn run() {
 
                                 if !pending1.is_empty() {
                                     // Debounce so files being copied/downloaded finish writing.
-                                    std::thread::sleep(Duration::from_millis(800));
-                                    let snap2 = snapshot_audio_files(&folders);
-                                    let settled = pending1
-                                        .iter()
-                                        .all(|(p, sig)| snap2.get(p) == Some(sig));
+                                    std::thread::sleep(WATCHER_DEBOUNCE_DELAY);
+                                    let settled = pending1.iter().all(|(p, sig)| {
+                                        file_signature(Path::new(p)) == Some(*sig)
+                                    });
 
                                     if settled {
                                         if let Some(_guard) =
@@ -730,72 +753,102 @@ pub fn run() {
                                                 db.list_track_file_signatures().unwrap_or_default()
                                             };
 
-                                            let _ = watch_app.emit(
-                                                "library:progress",
-                                                LibraryScanProgressDto {
-                                                    scanning: true,
-                                                    scanned: 0,
-                                                    total: pending1.len(),
-                                                    current_file: Some(
-                                                        "Updating library...".to_string(),
-                                                    ),
-                                                },
-                                            );
+                                            let files_to_scan =
+                                                filter_pending_for_scan(&pending1, &fresh_sigs);
 
-                                            let db_for_batch = Arc::clone(&watch_db);
-                                            let app_for_prog = watch_app.clone();
-                                            let res = scan_folders_with_batches(
-                                                &fresh_sigs,
-                                                &folders,
-                                                &watch_cache,
-                                                SCAN_DB_BATCH_SIZE,
-                                                |prog| {
-                                                    let _ = app_for_prog.emit(
-                                                        "library:progress",
-                                                        LibraryScanProgressDto {
-                                                            scanning: true,
-                                                            scanned: prog.scanned_files,
-                                                            total: prog.total_files,
-                                                            current_file: Some(prog.current_path),
-                                                        },
+                                            if files_to_scan.is_empty() {
+                                                update_last_attempted(
+                                                    &mut last_attempted,
+                                                    &pending1,
+                                                    &[],
+                                                    &[],
+                                                );
+                                            } else {
+                                                let total = files_to_scan.len();
+                                                let _ = watch_app.emit(
+                                                    "library:progress",
+                                                    LibraryScanProgressDto {
+                                                        scanning: true,
+                                                        scanned: 0,
+                                                        total,
+                                                        current_file: Some(
+                                                            "Updating library...".to_string(),
+                                                        ),
+                                                    },
+                                                );
+
+                                                let db_for_batch = Arc::clone(&watch_db);
+                                                let app_for_prog = watch_app.clone();
+                                                let outcome = scan_files_with_batches(
+                                                    &fresh_sigs,
+                                                    &files_to_scan,
+                                                    &watch_cache,
+                                                    SCAN_DB_BATCH_SIZE,
+                                                    |prog| {
+                                                        let _ = app_for_prog.emit(
+                                                            "library:progress",
+                                                            LibraryScanProgressDto {
+                                                                scanning: true,
+                                                                scanned: prog.scanned_files,
+                                                                total: prog.total_files,
+                                                                current_file: Some(
+                                                                    prog.current_path,
+                                                                ),
+                                                            },
+                                                        );
+                                                    },
+                                                    |batch| {
+                                                        let db = db_for_batch
+                                                            .lock()
+                                                            .unwrap_or_else(|e| e.into_inner());
+                                                        db.upsert_tracks_batch(batch)
+                                                            .map(|_| ())
+                                                            .map_err(|e| e.to_string())
+                                                    },
+                                                );
+
+                                                for err in outcome.result.errors.iter().take(10) {
+                                                    tracing::warn!(
+                                                        "Library watcher scan error: {err}"
                                                     );
-                                                },
-                                                |batch| {
-                                                    let db = db_for_batch
+                                                }
+                                                if outcome.result.errors.len() > 10 {
+                                                    tracing::warn!(
+                                                        "Library watcher scan had {} additional error(s)",
+                                                        outcome.result.errors.len() - 10
+                                                    );
+                                                }
+
+                                                update_last_attempted(
+                                                    &mut last_attempted,
+                                                    &pending1,
+                                                    &outcome.failed_read_paths,
+                                                    &outcome.failed_upsert_paths,
+                                                );
+
+                                                if outcome.result.imported_tracks > 0 {
+                                                    let db = watch_db
                                                         .lock()
                                                         .unwrap_or_else(|e| e.into_inner());
-                                                    db.upsert_tracks_batch(batch)
-                                                        .map(|_| ())
-                                                        .map_err(|e| e.to_string())
-                                                },
-                                            );
+                                                    let _ = resolve_pending_migration_fks(&db);
+                                                }
 
-                                            for (path, sig) in pending1 {
-                                                last_attempted.insert(path, sig);
+                                                let _ = watch_app.emit(
+                                                    "library:progress",
+                                                    LibraryScanProgressDto {
+                                                        scanning: false,
+                                                        scanned: outcome.result.total_files,
+                                                        total: outcome.result.total_files,
+                                                        current_file: None,
+                                                    },
+                                                );
                                             }
-
-                                            {
-                                                let db = watch_db
-                                                    .lock()
-                                                    .unwrap_or_else(|e| e.into_inner());
-                                                let _ = resolve_pending_migration_fks(&db);
-                                            }
-
-                                            let _ = watch_app.emit(
-                                                "library:progress",
-                                                LibraryScanProgressDto {
-                                                    scanning: false,
-                                                    scanned: res.total_files,
-                                                    total: res.total_files,
-                                                    current_file: None,
-                                                },
-                                            );
                                         }
                                     }
                                 }
                             }
 
-                            std::thread::sleep(Duration::from_secs(3));
+                            std::thread::sleep(WATCHER_POLL_INTERVAL);
                         }
                     })
                     .ok();
@@ -1260,5 +1313,32 @@ mod tests {
         assert_eq!(queue_nav_availability(3, Some(0), RepeatMode::Off), (true, false));
         assert_eq!(queue_nav_availability(3, Some(2), RepeatMode::Off), (false, true));
         assert_eq!(queue_nav_availability(3, Some(0), RepeatMode::All), (true, true));
+    }
+
+    #[test]
+    fn test_asset_scope_dirs_excludes_data_dir_and_gates_legacy_covers() {
+        let tmp =
+            std::env::temp_dir().join(format!("umimuko_asset_scope_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let data_dir = tmp.join("data");
+        let cache_root = tmp.join("cache");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&cache_root).unwrap();
+        let db_path = data_dir.join("library.db");
+
+        // Without legacy covers dir, only cache_root/covers-v1 is allowed.
+        let dirs = asset_scope_dirs(&cache_root, &data_dir);
+        assert_eq!(dirs, vec![cache_root.join("covers-v1")]);
+        assert!(!dirs.iter().any(|d| db_path.starts_with(d)));
+
+        // When legacy covers dir exists, it is included without exposing data_dir or library.db.
+        let legacy = data_dir.join("cache").join("covers-v1");
+        std::fs::create_dir_all(&legacy).unwrap();
+        let dirs_with_legacy = asset_scope_dirs(&cache_root, &data_dir);
+        assert_eq!(dirs_with_legacy, vec![cache_root.join("covers-v1"), legacy]);
+        assert!(!dirs_with_legacy.iter().any(|d| db_path.starts_with(d)));
+        assert!(!dirs_with_legacy.contains(&data_dir));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -28,8 +28,9 @@ pub struct UnmountedSourceDto {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
-    use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Component, Path, PathBuf};
+    use std::process::{Command, ExitStatus, Stdio};
 
     #[derive(Debug, Deserialize)]
     struct LsblkOutput {
@@ -208,6 +209,108 @@ mod linux {
             .unwrap_or(false)
     }
 
+    fn is_folder_under_mountpoint(folder: &str, mp: &str) -> bool {
+        let mp_trimmed = mp.trim_end_matches('/');
+        if mp_trimmed.is_empty() {
+            return false;
+        }
+        folder == mp
+            || folder == mp_trimmed
+            || folder
+                .strip_prefix(mp_trimmed)
+                .map(|rest| rest.starts_with('/'))
+                .unwrap_or(false)
+    }
+
+    fn find_fstab_mountpoint(
+        fstab: &[(String, String)],
+        dev: &LsblkDevice,
+        folder_path: &str,
+    ) -> Option<String> {
+        for (spec, mp) in fstab {
+            if mp == "/" || mp == "/home" || mp == "/boot" || mp == "/tmp" {
+                continue;
+            }
+            if is_folder_under_mountpoint(folder_path, mp) && matches_fstab_spec(spec, dev) {
+                return Some(mp.clone());
+            }
+        }
+        None
+    }
+
+    fn should_treat_source_missing(accessible: bool, has_hint: bool, hint_mounted: bool) -> bool {
+        !accessible || (has_hint && !hint_mounted)
+    }
+
+    fn find_existing_crypt_child<'a>(
+        dev: &'a LsblkDevice,
+        mapper_name: &str,
+    ) -> Option<&'a LsblkDevice> {
+        let expected_path = format!("/dev/mapper/{mapper_name}");
+        dev.children.iter().find(|c| {
+            c.dev_type.as_deref() == Some("crypt")
+                && (c.device_path().as_deref() == Some(expected_path.as_str())
+                    || c.name.as_deref() == Some(mapper_name))
+        })
+    }
+
+    fn is_executable_file(path: &Path) -> bool {
+        std::fs::metadata(path)
+            .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+            .unwrap_or(false)
+    }
+
+    fn resolve_cryptsetup_path() -> Result<String, String> {
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                if !dir.is_absolute() {
+                    continue;
+                }
+                let candidate = dir.join("cryptsetup");
+                if is_executable_file(&candidate) {
+                    if let Some(s) = candidate.to_str() {
+                        return Ok(s.to_string());
+                    }
+                }
+            }
+        }
+        const CANDIDATES: &[&str] = &[
+            "/usr/bin/cryptsetup",
+            "/usr/sbin/cryptsetup",
+            "/sbin/cryptsetup",
+        ];
+        for candidate in CANDIDATES {
+            let p = Path::new(candidate);
+            if is_executable_file(p) {
+                return Ok((*candidate).to_string());
+            }
+        }
+        Err(
+            "Could not find 'cryptsetup'. Please install cryptsetup or use the system prompt."
+                .to_string(),
+        )
+    }
+
+    fn close_crypt_mapper(cryptsetup: &str, mapper_name: &str) {
+        let _ = Command::new("pkexec")
+            .args([cryptsetup, "close", mapper_name])
+            .output();
+    }
+
+    fn parse_udisksctl_mountpoint(stdout: &str) -> Option<String> {
+        for line in stdout.lines() {
+            let trimmed = line.trim();
+            if let Some((_, rest)) = trimmed.split_once(" at ") {
+                let raw_mp = rest.trim();
+                let mp = raw_mp.strip_suffix('.').unwrap_or(raw_mp).trim();
+                if mp.starts_with('/') && !mp.contains('\0') {
+                    return Some(mp.to_string());
+                }
+            }
+        }
+        None
+    }
+
     pub fn probe_drive_hint(folder_path: &str) -> Option<DriveHint> {
         let output = Command::new("findmnt")
             .args(["-n", "-J", "-o", "SOURCE,UUID,LABEL,FSTYPE,TARGET", "--target", folder_path])
@@ -256,20 +359,12 @@ mod linux {
         let missing: Vec<&String> = folders
             .iter()
             .filter(|f| {
-                if !is_folder_accessible(f) {
-                    return true;
-                }
-                if let Some(hint) = hints.get(*f) {
-                    if !is_mountpoint_mounted(&hint.mountpoint) {
-                        return true;
-                    }
-                }
-                if let Some((mp, _)) = extract_mount_prefix(f) {
-                    if !is_mountpoint_mounted(&mp) {
-                        return true;
-                    }
-                }
-                false
+                let accessible = is_folder_accessible(f);
+                let (has_hint, hint_mounted) = match hints.get(*f) {
+                    Some(hint) => (true, is_mountpoint_mounted(&hint.mountpoint)),
+                    None => (false, true),
+                };
+                should_treat_source_missing(accessible, has_hint, hint_mounted)
             })
             .collect();
 
@@ -321,15 +416,10 @@ mod linux {
             // 2. Match /etc/fstab mountpoints
             if matched_dev.is_none() {
                 for (spec, mp) in &fstab {
-                    if mp == "/" || mp == "/home" || mp == "/boot" {
+                    if mp == "/" || mp == "/home" || mp == "/boot" || mp == "/tmp" {
                         continue;
                     }
-                    let folder_under_mp = folder == mp
-                        || folder
-                            .strip_prefix(mp.trim_end_matches('/'))
-                            .map(|rest| rest.starts_with('/'))
-                            .unwrap_or(false);
-                    if folder_under_mp {
+                    if is_folder_under_mountpoint(folder, mp) {
                         if let Some(dev) = devices.iter().find(|d| {
                             is_mountable_partition(d)
                                 && d.effective_mountpoint().is_none()
@@ -364,22 +454,6 @@ mod linux {
                                 .map(|n| n.eq_ignore_ascii_case(&token))
                                 .unwrap_or(false)
                     });
-
-                    // If there's an unmounted LUKS container and the prefix didn't match its outer label,
-                    // still surface it only when a single unmounted encrypted partition exists.
-                    if matched_dev.is_none() {
-                        let luks_devs: Vec<&LsblkDevice> = devices
-                            .iter()
-                            .filter(|d| {
-                                is_luks_fstype(d.fstype.as_deref())
-                                    && d.children.is_empty()
-                                    && d.effective_mountpoint().is_none()
-                            })
-                            .collect();
-                        if luks_devs.len() == 1 {
-                            matched_dev = Some(luks_devs[0]);
-                        }
-                    }
                 }
             }
 
@@ -422,7 +496,63 @@ mod linux {
         (uid, gid)
     }
 
-    fn run_with_stdin(program: &str, args: &[&str], stdin_secret: &str) -> Result<String, String> {
+    fn format_command_error(
+        program: &str,
+        status: ExitStatus,
+        stdout: &[u8],
+        stderr: &[u8],
+        fallback: &str,
+    ) -> String {
+        let stderr_s = String::from_utf8_lossy(stderr).trim().to_string();
+        let stdout_s = String::from_utf8_lossy(stdout).trim().to_string();
+        let raw = if !stderr_s.is_empty() {
+            stderr_s
+        } else {
+            stdout_s
+        };
+        let lower = raw.to_lowercase();
+        if program == "pkexec" {
+            if status.code() == Some(126)
+                || lower.contains("request dismissed")
+                || lower.contains("dismissed")
+                || lower.contains("canceled")
+                || lower.contains("cancelled")
+            {
+                return "System authentication prompt was canceled or dismissed.".to_string();
+            }
+            if status.code() == Some(127) && (raw.is_empty() || lower.contains("not authorized")) {
+                return "Not authorized to unlock this drive via polkit.".to_string();
+            }
+        }
+        if program == "udisksctl"
+            && (lower.contains("notauthorizeddismissed")
+                || lower.contains("authentication dialog was dismissed")
+                || lower.contains("request dismissed"))
+        {
+            return "System authentication prompt was canceled or dismissed.".to_string();
+        }
+        if lower.contains("incorrect password")
+            || lower.contains("sorry, try again")
+            || lower.contains("authentication failure")
+            || lower.contains("no key available")
+        {
+            return "Incorrect password or passphrase.".to_string();
+        }
+        if !raw.is_empty() {
+            raw
+        } else if !fallback.is_empty() {
+            fallback.to_string()
+        } else {
+            format!("{program} exited with status {status}")
+        }
+    }
+
+    fn run_with_stdin(
+        program: &str,
+        args: &[&str],
+        stdin_secret: &str,
+        append_newline: bool,
+    ) -> Result<String, String> {
         let mut child = Command::new(program)
             .args(args)
             .stdin(Stdio::piped())
@@ -434,7 +564,7 @@ mod linux {
         if let Some(mut stdin) = child.stdin.take() {
             use std::io::Write;
             let _ = stdin.write_all(stdin_secret.as_bytes());
-            if !stdin_secret.ends_with('\n') {
+            if append_newline && !stdin_secret.ends_with('\n') {
                 let _ = stdin.write_all(b"\n");
             }
             let _ = stdin.flush();
@@ -447,22 +577,48 @@ mod linux {
         if output.status.success() {
             Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
         } else {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            let raw = if !stderr.is_empty() { stderr } else { stdout };
-            let lower = raw.to_lowercase();
-            if lower.contains("incorrect password")
-                || lower.contains("sorry, try again")
-                || lower.contains("authentication failure")
-                || lower.contains("no key available")
-            {
-                Err("Incorrect password or passphrase.".to_string())
-            } else if raw.is_empty() {
-                Err(format!("{program} exited with status {}", output.status))
-            } else {
-                Err(raw)
-            }
+            Err(format_command_error(
+                program,
+                output.status,
+                &output.stdout,
+                &output.stderr,
+                "",
+            ))
         }
+    }
+
+    fn is_safe_custom_mountpoint(mp: &str) -> bool {
+        let cleaned = mp.trim();
+        if !cleaned.starts_with('/')
+            || cleaned.contains('\0')
+            || cleaned.chars().any(char::is_control)
+        {
+            return false;
+        }
+        let normalized = cleaned.trim_end_matches('/');
+        if normalized.is_empty() {
+            return false;
+        }
+        if Path::new(normalized)
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+        {
+            return false;
+        }
+        const FORBIDDEN_EXACT: &[&str] = &[
+            "/", "/home", "/boot", "/tmp", "/etc", "/usr", "/var", "/bin", "/sbin", "/lib",
+            "/lib64", "/dev", "/proc", "/sys", "/run", "/root",
+        ];
+        if FORBIDDEN_EXACT.contains(&normalized) {
+            return false;
+        }
+        const FORBIDDEN_PREFIXES: &[&str] = &[
+            "/boot/", "/etc/", "/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/dev/", "/proc/",
+            "/sys/", "/root/",
+        ];
+        !FORBIDDEN_PREFIXES
+            .iter()
+            .any(|prefix| normalized.starts_with(prefix))
     }
 
     fn sanitize_mount_target(
@@ -471,22 +627,28 @@ mod linux {
         label: Option<&str>,
         device: &str,
     ) -> String {
-        let candidate = expected
-            .map(str::to_string)
-            .or_else(|| extract_mount_prefix(folder_path).map(|(mp, _)| mp));
-        if let Some(mp) = candidate {
+        if let Some(mp) = expected {
+            let cleaned = mp.trim().trim_end_matches('/');
+            if is_safe_custom_mountpoint(cleaned) {
+                return cleaned.to_string();
+            }
+        }
+        if let Some((mp, _)) = extract_mount_prefix(folder_path) {
             let cleaned = mp.trim().trim_end_matches('/');
             if (cleaned.starts_with("/run/media/")
                 || cleaned.starts_with("/media/")
                 || cleaned.starts_with("/mnt/"))
                 && !cleaned.contains('\0')
-                && !cleaned.contains("..")
+                && !cleaned.chars().any(char::is_control)
+                && !Path::new(cleaned)
+                    .components()
+                    .any(|c| matches!(c, Component::ParentDir))
             {
                 return cleaned.to_string();
             }
         }
         let user = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
-        let name = label
+        let raw_name = label
             .filter(|l| !l.trim().is_empty())
             .map(|l| l.trim().replace('/', "_"))
             .unwrap_or_else(|| {
@@ -496,6 +658,11 @@ mod linux {
                     .unwrap_or("drive")
                     .to_string()
             });
+        let name = if raw_name.is_empty() || raw_name == "." || raw_name == ".." {
+            "drive".to_string()
+        } else {
+            raw_name
+        };
         format!("/run/media/{user}/{name}")
     }
 
@@ -503,6 +670,7 @@ mod linux {
         device: &str,
         password: &str,
         folder_path: &str,
+        expected_mountpoint: Option<&str>,
         use_system_prompt: bool,
     ) -> Result<String, String> {
         let device = device.trim();
@@ -514,7 +682,7 @@ mod linux {
             return Err("Invalid block device path.".to_string());
         }
 
-        // Validate the device actually exists in lsblk output.
+        // Validate the device actually exists and is a mountable partition in lsblk output.
         let devices = list_block_devices();
         let Some(dev) = devices
             .iter()
@@ -523,13 +691,21 @@ mod linux {
             return Err(format!("Device '{device}' was not found."));
         };
 
+        if !is_mountable_partition(dev) {
+            return Err(format!("Device '{device}' is not a mountable partition."));
+        }
+
         if let Some(existing_mp) = dev.effective_mountpoint() {
             return Ok(existing_mp);
         }
 
         let encrypted = is_luks_fstype(dev.fstype.as_deref());
+        let fstab = read_fstab_entries();
+        let authoritative_mp = expected_mountpoint
+            .map(str::to_string)
+            .or_else(|| find_fstab_mountpoint(&fstab, dev, folder_path));
         let target = sanitize_mount_target(
-            extract_mount_prefix(folder_path).as_ref().map(|(mp, _)| mp.as_str()),
+            authoritative_mp.as_deref(),
             folder_path,
             dev.label.as_deref(),
             device,
@@ -543,17 +719,18 @@ mod linux {
                     .output()
                     .map_err(|e| format!("Failed to invoke udisksctl: {e}"))?;
                 if !unlock_out.status.success() {
-                    let err = String::from_utf8_lossy(&unlock_out.stderr).trim().to_string();
-                    return Err(if err.is_empty() {
-                        "Failed to unlock encrypted drive.".to_string()
-                    } else {
-                        err
-                    });
+                    return Err(format_command_error(
+                        "udisksctl",
+                        unlock_out.status,
+                        &unlock_out.stdout,
+                        &unlock_out.stderr,
+                        "Failed to unlock encrypted drive.",
+                    ));
                 }
                 let stdout = String::from_utf8_lossy(&unlock_out.stdout);
                 let mapper = stdout
                     .split_whitespace()
-                    .find(|tok| tok.starts_with("/dev/"))
+                    .rfind(|tok| tok.starts_with("/dev/"))
                     .map(|tok| tok.trim_end_matches('.'))
                     .unwrap_or(device);
                 let mount_out = Command::new("udisksctl")
@@ -561,28 +738,32 @@ mod linux {
                     .output()
                     .map_err(|e| format!("Failed to invoke udisksctl mount: {e}"))?;
                 if !mount_out.status.success() {
-                    let err = String::from_utf8_lossy(&mount_out.stderr).trim().to_string();
-                    return Err(if err.is_empty() {
-                        "Unlocked drive, but failed to mount it.".to_string()
-                    } else {
-                        err
-                    });
+                    return Err(format_command_error(
+                        "udisksctl",
+                        mount_out.status,
+                        &mount_out.stdout,
+                        &mount_out.stderr,
+                        "Unlocked drive, but failed to mount it.",
+                    ));
                 }
-                return Ok(target);
+                let mount_stdout = String::from_utf8_lossy(&mount_out.stdout);
+                return Ok(parse_udisksctl_mountpoint(&mount_stdout).unwrap_or(target));
             } else {
                 let mount_out = Command::new("udisksctl")
                     .args(["mount", "-b", device])
                     .output()
                     .map_err(|e| format!("Failed to invoke udisksctl: {e}"))?;
                 if !mount_out.status.success() {
-                    let err = String::from_utf8_lossy(&mount_out.stderr).trim().to_string();
-                    return Err(if err.is_empty() {
-                        "Failed to mount drive.".to_string()
-                    } else {
-                        err
-                    });
+                    return Err(format_command_error(
+                        "udisksctl",
+                        mount_out.status,
+                        &mount_out.stdout,
+                        &mount_out.stderr,
+                        "Failed to mount drive.",
+                    ));
                 }
-                return Ok(target);
+                let mount_stdout = String::from_utf8_lossy(&mount_out.stdout);
+                return Ok(parse_udisksctl_mountpoint(&mount_stdout).unwrap_or(target));
             }
         }
 
@@ -593,16 +774,14 @@ mod linux {
                 .output()
             {
                 if out.status.success() {
-                    return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
+                    let mount_stdout = String::from_utf8_lossy(&out.stdout);
+                    return Ok(parse_udisksctl_mountpoint(&mount_stdout).unwrap_or(target));
                 }
             }
             return Err("Password required to mount this drive.".to_string());
         }
 
         if encrypted {
-            if password.is_empty() {
-                return Err("Passphrase required to unlock encrypted drive.".to_string());
-            }
             let dev_basename = PathBuf::from(device)
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -615,36 +794,74 @@ mod linux {
                     .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
                     .collect::<String>()
             );
-            // Pass the LUKS passphrase via stdin directly (never on CLI args or disk).
-            run_with_stdin(
-                "pkexec",
-                &[
-                    "/usr/bin/cryptsetup",
-                    "open",
-                    device,
-                    &mapper_name,
-                    "--key-file=-",
-                ],
-                password,
-            )?;
             let mapper_dev = format!("/dev/mapper/{mapper_name}");
+
+            let existing_child = find_existing_crypt_child(dev, &mapper_name);
+            if let Some(child) = existing_child {
+                if let Some(existing_mp) = child.effective_mountpoint() {
+                    return Ok(existing_mp);
+                }
+            }
+
+            let (opened_here, cryptsetup_for_cleanup) = if existing_child.is_some() {
+                // Reuse the already-unlocked mapper belonging to this device from a prior partial failure.
+                (false, None)
+            } else {
+                if Path::new(&mapper_dev).exists() {
+                    return Err(format!(
+                        "Device mapper '{mapper_dev}' already exists for another device."
+                    ));
+                }
+                if password.is_empty() {
+                    return Err("Passphrase required to unlock encrypted drive.".to_string());
+                }
+                let cryptsetup = resolve_cryptsetup_path()?;
+                // Pass the LUKS passphrase verbatim via stdin (no trailing newline; never on CLI args or disk).
+                run_with_stdin(
+                    "pkexec",
+                    &[&cryptsetup, "open", device, &mapper_name, "--key-file=-"],
+                    password,
+                    false,
+                )?;
+                (true, Some(cryptsetup))
+            };
+
             let mount_out = Command::new("udisksctl")
                 .args(["mount", "-b", &mapper_dev])
                 .output()
-                .map_err(|e| format!("Unlocked drive, but failed to invoke udisksctl mount: {e}"))?;
+                .map_err(|e| {
+                    if opened_here {
+                        if let Some(ref cs) = cryptsetup_for_cleanup {
+                            close_crypt_mapper(cs, &mapper_name);
+                        }
+                    }
+                    format!("Unlocked drive, but failed to invoke udisksctl mount: {e}")
+                })?;
             if !mount_out.status.success() {
-                let err = String::from_utf8_lossy(&mount_out.stderr).trim().to_string();
-                return Err(if err.is_empty() {
-                    "Unlocked drive, but failed to mount it.".to_string()
-                } else {
-                    err
-                });
+                if opened_here {
+                    if let Some(ref cs) = cryptsetup_for_cleanup {
+                        close_crypt_mapper(cs, &mapper_name);
+                    }
+                }
+                return Err(format_command_error(
+                    "udisksctl",
+                    mount_out.status,
+                    &mount_out.stdout,
+                    &mount_out.stderr,
+                    "Unlocked drive, but failed to mount it.",
+                ));
             }
-            return Ok(target);
+            let mount_stdout = String::from_utf8_lossy(&mount_out.stdout);
+            return Ok(parse_udisksctl_mountpoint(&mount_stdout).unwrap_or(target));
         }
 
         // Standard unmounted partition with sudo password provided via stdin.
-        run_with_stdin("sudo", &["-S", "-p", "", "mkdir", "-p", &target], password)?;
+        run_with_stdin(
+            "sudo",
+            &["-S", "-p", "", "mkdir", "-p", &target],
+            password,
+            true,
+        )?;
 
         let fstype_lower = dev.fstype.as_deref().unwrap_or("").to_lowercase();
         let is_windows_fs = matches!(
@@ -658,6 +875,7 @@ mod linux {
                 "sudo",
                 &["-S", "-p", "", "mount", "-o", &opts, device, &target],
                 password,
+                true,
             );
             if primary_res.is_err() && fstype_lower == "ntfs" {
                 run_with_stdin(
@@ -675,6 +893,7 @@ mod linux {
                         &target,
                     ],
                     password,
+                    true,
                 )
                 .or(primary_res)?;
             } else {
@@ -685,6 +904,7 @@ mod linux {
                 "sudo",
                 &["-S", "-p", "", "mount", device, &target],
                 password,
+                true,
             )?;
         }
 
@@ -722,6 +942,15 @@ mod linux {
                 ),
                 "/run/media/genie/New Volume"
             );
+            assert_eq!(
+                sanitize_mount_target(
+                    Some("/data/music/"),
+                    "/data/music/FLAC",
+                    Some("Archive"),
+                    "/dev/sdb1"
+                ),
+                "/data/music"
+            );
             let bad = sanitize_mount_target(
                 Some("/etc/../evil"),
                 "/home/genie/Music",
@@ -729,13 +958,109 @@ mod linux {
                 "/dev/sdb1",
             );
             assert!(bad.starts_with("/run/media/"));
+            for forbidden in ["/", "/home", "/etc/foo", "/dev/shm", "/boot/efi"] {
+                let target = sanitize_mount_target(
+                    Some(forbidden),
+                    "/home/genie/Music",
+                    Some(".."),
+                    "/dev/sdb1",
+                );
+                assert!(target.starts_with("/run/media/"));
+                assert!(!target.ends_with("/.."));
+            }
+        }
+
+        #[test]
+        fn test_parse_udisksctl_mountpoint_variants() {
+            assert_eq!(
+                parse_udisksctl_mountpoint("Mounted /dev/sda1 at /run/media/alice/Music.\n"),
+                Some("/run/media/alice/Music".to_string())
+            );
+            assert_eq!(
+                parse_udisksctl_mountpoint(
+                    "Mounted /dev/mapper/umimuko_sdb1 at /run/media/alice/Live at Wembley.\n"
+                ),
+                Some("/run/media/alice/Live at Wembley".to_string())
+            );
+            assert_eq!(
+                parse_udisksctl_mountpoint("Mounted /dev/dm-0 (dm-0) at /data/music"),
+                Some("/data/music".to_string())
+            );
+            assert_eq!(
+                parse_udisksctl_mountpoint("Mounted /dev/sda1 at /run/media/alice/v1.0.\n"),
+                Some("/run/media/alice/v1.0".to_string())
+            );
+            assert_eq!(parse_udisksctl_mountpoint("Unexpected output"), None);
+            assert_eq!(
+                parse_udisksctl_mountpoint("Mounted /dev/sda1 at relative/path."),
+                None
+            );
+            assert_eq!(parse_udisksctl_mountpoint(""), None);
+        }
+
+        #[test]
+        fn test_should_treat_source_missing_logic() {
+            assert!(!should_treat_source_missing(true, false, false));
+            assert!(should_treat_source_missing(false, false, false));
+            assert!(should_treat_source_missing(true, true, false));
+            assert!(!should_treat_source_missing(true, true, true));
+        }
+
+        #[test]
+        fn test_is_folder_under_mountpoint_boundaries() {
+            assert!(is_folder_under_mountpoint("/data/music", "/data/music"));
+            assert!(is_folder_under_mountpoint("/data/music/", "/data/music"));
+            assert!(is_folder_under_mountpoint(
+                "/data/music/FLAC",
+                "/data/music/"
+            ));
+            assert!(!is_folder_under_mountpoint("/data/music2", "/data/music"));
+        }
+
+        #[test]
+        fn test_find_existing_crypt_child_matches_only_owned_mapper() {
+            let dev = LsblkDevice {
+                path: Some("/dev/sdb1".to_string()),
+                name: Some("sdb1".to_string()),
+                label: None,
+                uuid: None,
+                fstype: Some("crypto_LUKS".to_string()),
+                mountpoint: None,
+                mountpoints: None,
+                dev_type: Some("part".to_string()),
+                children: vec![LsblkDevice {
+                    path: Some("/dev/dm-0".to_string()),
+                    name: Some("umimuko_sdb1".to_string()),
+                    label: None,
+                    uuid: None,
+                    fstype: Some("ext4".to_string()),
+                    mountpoint: None,
+                    mountpoints: None,
+                    dev_type: Some("crypt".to_string()),
+                    children: Vec::new(),
+                }],
+            };
+            assert!(find_existing_crypt_child(&dev, "umimuko_sdb1").is_some());
+            assert!(find_existing_crypt_child(&dev, "umimuko_sdc1").is_none());
+        }
+
+        #[test]
+        fn test_run_with_stdin_newline_behavior() {
+            assert_eq!(
+                run_with_stdin("sh", &["-c", "wc -c"], "secret", false).unwrap(),
+                "6"
+            );
+            assert_eq!(
+                run_with_stdin("sh", &["-c", "wc -c"], "secret", true).unwrap(),
+                "7"
+            );
         }
 
         #[test]
         fn test_unlock_rejects_invalid_device_paths() {
-            assert!(unlock_and_mount("sda2", "pw", "/mnt/a", false).is_err());
-            assert!(unlock_and_mount("/dev/../etc/passwd", "pw", "/mnt/a", false).is_err());
-            assert!(unlock_and_mount("/dev/sda2; rm -rf /", "pw", "/mnt/a", false).is_err());
+            assert!(unlock_and_mount("sda2", "pw", "/mnt/a", None, false).is_err());
+            assert!(unlock_and_mount("/dev/../etc/passwd", "pw", "/mnt/a", None, false).is_err());
+            assert!(unlock_and_mount("/dev/sda2; rm -rf /", "pw", "/mnt/a", None, false).is_err());
         }
     }
 }
@@ -761,6 +1086,7 @@ pub fn unlock_and_mount(
     _device: &str,
     _password: &str,
     _folder_path: &str,
+    _expected_mountpoint: Option<&str>,
     _use_system_prompt: bool,
 ) -> Result<String, String> {
     Err("Drive unlocking is only supported on Linux.".to_string())
