@@ -266,24 +266,43 @@ pub fn get_tracks(state: State<'_, AppState>) -> AppResult<Vec<TrackDto>> {
     Ok(hydrate_tracks(&db, &records))
 }
 
+async fn acquire_scan_guard(
+    flag: &Arc<std::sync::atomic::AtomicBool>,
+    poll_interval: std::time::Duration,
+    timeout: std::time::Duration,
+) -> AppResult<ScanFlagGuard> {
+    if let Some(guard) = ScanFlagGuard::try_acquire(flag) {
+        return Ok(guard);
+    }
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(AppError::Validation(
+                "Another library scan is already in progress. Please try again in a moment."
+                    .to_string(),
+            ));
+        }
+        tokio::time::sleep(poll_interval.min(remaining)).await;
+        if let Some(guard) = ScanFlagGuard::try_acquire(flag) {
+            return Ok(guard);
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn scan_folders(
     app: AppHandle,
     state: State<'_, AppState>,
     folders: Option<Vec<String>>,
 ) -> AppResult<Vec<TrackDto>> {
-    // Wait briefly if a background watcher scan is already finishing.
-    let mut scan_guard = ScanFlagGuard::try_acquire(&state.scan_in_progress);
-    if scan_guard.is_none() {
-        for _ in 0..40 {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            scan_guard = ScanFlagGuard::try_acquire(&state.scan_in_progress);
-            if scan_guard.is_some() {
-                break;
-            }
-        }
-    }
-    let _scan_guard = scan_guard;
+    // Wait until any in-flight background watcher scan releases the flag; never overlap scans.
+    let _scan_guard = acquire_scan_guard(
+        &state.scan_in_progress,
+        std::time::Duration::from_millis(100),
+        std::time::Duration::from_secs(30),
+    )
+    .await?;
 
     let (folder_paths, existing_signatures) = {
         let db = lock_unpoisoned(&state.db);
@@ -424,16 +443,71 @@ pub async fn get_unmounted_sources(
         })
 }
 
+fn normalize_folder_key(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.len() > 1 {
+        trimmed.trim_end_matches('/')
+    } else {
+        trimmed
+    }
+}
+
+fn resolve_configured_source(
+    folders: &[crate::library::db::FolderRecord],
+    hints: &HashMap<String, crate::os::DriveHint>,
+    folder_path: &str,
+) -> AppResult<(String, Option<String>)> {
+    let target_key = normalize_folder_key(folder_path);
+    if target_key.is_empty() || target_key.contains('\0') {
+        return Err(AppError::Forbidden(
+            "Folder path is not a configured library source.".to_string(),
+        ));
+    }
+
+    let matched = folders
+        .iter()
+        .find(|r| normalize_folder_key(&r.path) == target_key)
+        .or_else(|| {
+            let target_canon = canonicalize_clean(Path::new(target_key)).ok()?;
+            folders.iter().find(|r| {
+                canonicalize_clean(Path::new(&r.path))
+                    .map(|c| c == target_canon)
+                    .unwrap_or(false)
+            })
+        })
+        .ok_or_else(|| {
+            AppError::Forbidden(format!(
+                "Folder '{target_key}' is not a configured library source."
+            ))
+        })?;
+
+    let expected_mountpoint = hints.get(&matched.path).map(|h| h.mountpoint.clone());
+    Ok((matched.path.clone(), expected_mountpoint))
+}
+
 #[tauri::command]
 pub async fn unlock_and_mount_source(
+    state: State<'_, AppState>,
     device: String,
     password: String,
     folder_path: String,
     use_system_prompt: Option<bool>,
 ) -> AppResult<String> {
     let use_polkit = use_system_prompt.unwrap_or(false);
+    let (resolved_folder, expected_mountpoint) = {
+        let db = lock_unpoisoned(&state.db);
+        let folders = db.list_folders()?;
+        let hints = load_folder_drive_hints(&db);
+        resolve_configured_source(&folders, &hints, &folder_path)?
+    };
     tokio::task::spawn_blocking(move || {
-        crate::os::drives::unlock_and_mount(&device, &password, &folder_path, use_polkit)
+        crate::os::drives::unlock_and_mount(
+            &device,
+            &password,
+            &resolved_folder,
+            expected_mountpoint.as_deref(),
+            use_polkit,
+        )
     })
     .await
     .map_err(|source| AppError::TaskJoin {
@@ -1136,5 +1210,74 @@ mod tests {
         let err = find_playlist_dto(&db, "missing-pl").unwrap_err();
         assert_eq!(err.code(), "playlist_not_found");
         assert_eq!(err.to_string(), "Playlist not found: missing-pl");
+    }
+
+    #[test]
+    fn test_resolve_configured_source_validates_and_returns_hint_mountpoint() {
+        let db = Database::open_in_memory().unwrap();
+        db.add_folder("/data/music/FLAC", 1).unwrap();
+        let folders = db.list_folders().unwrap();
+        let mut hints = HashMap::new();
+        hints.insert(
+            "/data/music/FLAC".to_string(),
+            crate::os::DriveHint {
+                device: "/dev/sdb1".to_string(),
+                uuid: Some("abc-123".to_string()),
+                label: Some("Archive".to_string()),
+                fstype: Some("ext4".to_string()),
+                mountpoint: "/data/music".to_string(),
+            },
+        );
+
+        let (resolved, mp) =
+            resolve_configured_source(&folders, &hints, "/data/music/FLAC/").unwrap();
+        assert_eq!(resolved, "/data/music/FLAC");
+        assert_eq!(mp.as_deref(), Some("/data/music"));
+
+        let err = resolve_configured_source(&folders, &hints, "/etc/passwd").unwrap_err();
+        assert_eq!(err.code(), "forbidden");
+
+        let err_empty = resolve_configured_source(&folders, &hints, "   ").unwrap_err();
+        assert_eq!(err_empty.code(), "forbidden");
+    }
+
+    #[test]
+    fn test_acquire_scan_guard_waits_and_times_out() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let held = ScanFlagGuard::try_acquire(&flag).unwrap();
+
+            // Times out cleanly without acquiring while the guard is held.
+            let err = acquire_scan_guard(
+                &flag,
+                std::time::Duration::from_millis(10),
+                std::time::Duration::from_millis(35),
+            )
+            .await;
+            assert!(err.is_err());
+            assert!(ScanFlagGuard::try_acquire(&flag).is_none());
+
+            // Waits until the previous guard drops, then acquires exclusively.
+            let flag_clone = Arc::clone(&flag);
+            let waiter = tokio::spawn(async move {
+                acquire_scan_guard(
+                    &flag_clone,
+                    std::time::Duration::from_millis(10),
+                    std::time::Duration::from_millis(500),
+                )
+                .await
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            drop(held);
+            let acquired = waiter.await.unwrap();
+            assert!(acquired.is_ok());
+            assert!(ScanFlagGuard::try_acquire(&flag).is_none());
+            drop(acquired);
+            assert!(ScanFlagGuard::try_acquire(&flag).is_some());
+        });
     }
 }
