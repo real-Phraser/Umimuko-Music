@@ -5,6 +5,8 @@ type TickHandler = (payload: { positionMs: number; durationMs: number }) => void
 const tickHandlers: TickHandler[] = [];
 type StateHandler = (payload: PlaybackState) => void;
 const stateHandlers: StateHandler[] = [];
+type ProgressHandler = (payload: { scanning: boolean; scanned: number; total: number }) => void;
+const progressHandlers: ProgressHandler[] = [];
 
 const mockTrack = (id: string, title = `Track ${id}`): Track => ({
   id,
@@ -100,7 +102,10 @@ vi.mock("../api/tauri", async (importOriginal) => {
       onQueueUpdated: vi.fn(async () => () => {}),
       onMiniPlayerState: vi.fn(async () => () => {}),
       onPlaybackError: vi.fn(async () => () => {}),
-      onLibraryProgress: vi.fn(async () => () => {}),
+      onLibraryProgress: vi.fn(async (cb: ProgressHandler) => {
+        progressHandlers.push(cb);
+        return () => {};
+      }),
       playTrack: vi.fn(async (id: string) => ({
         ...defaultPlayback(),
         status: "playing" as const,
@@ -183,6 +188,7 @@ import { useSettingsStore } from "../store/useSettingsStore";
 describe("Zustand stores and tick render isolation", () => {
   beforeEach(() => {
     tickHandlers.length = 0;
+    progressHandlers.length = 0;
     vi.clearAllMocks();
     usePlayerStore.setState({
       playback: defaultPlayback(),
@@ -201,6 +207,7 @@ describe("Zustand stores and tick render isolation", () => {
       playlists: [],
       pinnedTrackIds: [],
       homePins: [],
+      loading: false,
       sortBy: "addedAt",
       sortDir: "desc",
       activeDialog: null,
@@ -524,5 +531,61 @@ describe("Zustand stores and tick render isolation", () => {
     useLibraryStore.getState().openDialog("duplicates");
     useLibraryStore.getState().openDialog(useLibraryStore.getState().dialogReturnTarget);
     expect(useLibraryStore.getState().activeDialog).toBeNull();
+  });
+
+  it("ignores stale init() library load when refreshLibrary() runs during initial load", async () => {
+    let resolveInitialTracks!: (tracks: Track[]) => void;
+    vi.mocked(api.getTracks)
+      .mockReturnValueOnce(
+        new Promise<Track[]>((resolve) => {
+          resolveInitialTracks = resolve;
+        })
+      )
+      .mockResolvedValueOnce([mockTrack("fresh-1"), mockTrack("fresh-2")]);
+
+    const initPromise = useLibraryStore.getState().init();
+    await vi.waitFor(() => {
+      expect(progressHandlers).toHaveLength(1);
+    });
+    expect(useLibraryStore.getState().loading).toBe(true);
+
+    // Watcher emits scanning: false before initial Promise.all resolves
+    progressHandlers[0]({ scanning: false, scanned: 2, total: 2 });
+    await vi.waitFor(() => {
+      expect(useLibraryStore.getState().tracks.map((t) => t.id)).toEqual([
+        "fresh-1",
+        "fresh-2",
+      ]);
+    });
+    expect(useLibraryStore.getState().loading).toBe(false);
+
+    // Stale initial load resolves afterward — must NOT overwrite fresh data
+    resolveInitialTracks([mockTrack("stale-1")]);
+    const unlisten = await initPromise;
+    expect(useLibraryStore.getState().tracks.map((t) => t.id)).toEqual([
+      "fresh-1",
+      "fresh-2",
+    ]);
+    expect(useLibraryStore.getState().loading).toBe(false);
+    unlisten();
+  });
+
+  it("ignores stale refreshLibrary() response when a newer refresh completes first", async () => {
+    let resolveFirst!: (tracks: Track[]) => void;
+    vi.mocked(api.getTracks)
+      .mockReturnValueOnce(
+        new Promise<Track[]>((resolve) => {
+          resolveFirst = resolve;
+        })
+      )
+      .mockResolvedValueOnce([mockTrack("newest")]);
+
+    const first = useLibraryStore.getState().refreshLibrary();
+    await useLibraryStore.getState().refreshLibrary();
+    expect(useLibraryStore.getState().tracks.map((t) => t.id)).toEqual(["newest"]);
+
+    resolveFirst([mockTrack("older")]);
+    await first;
+    expect(useLibraryStore.getState().tracks.map((t) => t.id)).toEqual(["newest"]);
   });
 });

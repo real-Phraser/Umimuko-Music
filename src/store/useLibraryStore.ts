@@ -145,6 +145,8 @@ interface LibraryStore {
   openPlaylistPicker: (trackIds: string[] | null) => void;
 }
 
+let libraryLoadSeq = 0;
+
 export const useLibraryStore = create<LibraryStore>((set, get) => ({
   tracks: [],
   playlists: [],
@@ -180,6 +182,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       }
     });
 
+    const seq = ++libraryLoadSeq;
     try {
       const [tracks, playlists, pinnedTrackIds, homePins] = await Promise.all([
         api.getTracks(),
@@ -187,9 +190,13 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
         api.getPinnedTrackIds(),
         api.getHomePins(),
       ]);
-      set({ tracks, playlists, pinnedTrackIds, homePins, loading: false });
+      if (seq === libraryLoadSeq) {
+        set({ tracks, playlists, pinnedTrackIds, homePins, loading: false });
+      }
     } catch {
-      set({ loading: false });
+      if (seq === libraryLoadSeq) {
+        set({ loading: false });
+      }
     }
 
     return () => {
@@ -198,13 +205,23 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   },
 
   refreshLibrary: async () => {
-    const [tracks, playlists, pinnedTrackIds, homePins] = await Promise.all([
-      api.getTracks(),
-      api.getPlaylists(),
-      api.getPinnedTrackIds(),
-      api.getHomePins(),
-    ]);
-    set({ tracks, playlists, pinnedTrackIds, homePins });
+    const seq = ++libraryLoadSeq;
+    try {
+      const [tracks, playlists, pinnedTrackIds, homePins] = await Promise.all([
+        api.getTracks(),
+        api.getPlaylists(),
+        api.getPinnedTrackIds(),
+        api.getHomePins(),
+      ]);
+      if (seq === libraryLoadSeq) {
+        set({ tracks, playlists, pinnedTrackIds, homePins, loading: false });
+      }
+    } catch (err) {
+      if (seq === libraryLoadSeq) {
+        set({ loading: false });
+      }
+      throw err;
+    }
   },
 
   scanFolders: async (folders) => {
